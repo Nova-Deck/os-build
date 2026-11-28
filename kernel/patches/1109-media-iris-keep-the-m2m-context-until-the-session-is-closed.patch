@@ -1,0 +1,83 @@
+From: sunshineinabox <aqemail@gmail.com>
+Date: Sat, 28 Nov 2026 03:46:42 -0800
+Subject: [PATCH] media: iris: keep the m2m context until the session is
+ closed
+
+iris_close() released the m2m context, which frees it, before it closed
+the session with the firmware, and the instance stayed on the core's list
+until the end of the close. A firmware event for the session in that
+time is handled through inst->m2m_ctx. After a firmware crash the reloaded
+firmware answers the close with HFI_ERR_SESSION_INVALID_SESSION_ID, and
+the session error path's iris_vb2_queue_error() woke the freed queues:
+
+  qcom-iris 5a00000.video-codec: sys error (type: 1, session id:ff,
+  data1:1, data2:deadbead)
+  qcom-iris 5a00000.video-codec: session error for command: 0, event
+  id:1004, session id:29496000
+  Unable to handle kernel NULL pointer dereference at virtual address
+  0000000000000000
+  pc : __wake_up_common+0x48/0xe8
+  Call trace:
+   __wake_up_common+0x48/0xe8 (P)
+   __wake_up+0x4c/0x80
+   vb2_queue_error+0x34/0x48
+   iris_vb2_queue_error+0x2c/0x50 [qcom_iris]
+   iris_hfi_gen1_response_handler+0xdfc/0xec0 [qcom_iris]
+   iris_hfi_isr_handler+0x68/0xc0 [qcom_iris]
+
+The IRQ thread died with the instance lock held: the closing process
+never finished, every later session failed to open, and the system hung
+on reboot.
+
+Stop both queues first with v4l2_m2m_streamoff(), which cancels the m2m
+job and calls stop_streaming() as v4l2_m2m_ctx_release() did, so the
+firmware still stops the session while it can answer. Release the m2m
+context and device only after iris_remove_session(), when no firmware
+event can reach the instance any more.
+
+Seen on a MANGMI Air X (SM6115, gen1 firmware) when Steam's web helper
+was stopped right after it played a video. Tested there with the same
+trigger: the firmware crash and the ten invalid-session errors for the
+closing session now leave the kernel running, and the next session
+decodes; fifteen ffmpeg decodes killed mid-stream close without a kernel
+message.
+
+Signed-off-by: sunshineinabox <aqemail@gmail.com>
+
+[novadeck: retroforge os-build 1074 @ 8eb6d112; body identical, hunk
+context regenerated against 1094's disable_work_sync() and 7.3.6's
+iris_inst_put()]
+---
+ drivers/media/platform/qcom/iris/iris_vidc.c | 12 ++++++++++--
+ 1 file changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_vidc.c b/drivers/media/platform/qcom/iris/iris_vidc.c
+index 26513d11a..596698a0e 100644
+--- a/drivers/media/platform/qcom/iris/iris_vidc.c
++++ b/drivers/media/platform/qcom/iris/iris_vidc.c
+@@ -317,8 +317,14 @@ int iris_close(struct file *filp)
+ 	if (inst->domain == DECODER)
+ 		disable_work_sync(&inst->deferred_capture_work);
+ 	v4l2_ctrl_handler_free(&inst->ctrl_handler);
+-	v4l2_m2m_ctx_release(inst->m2m_ctx);
+-	v4l2_m2m_release(inst->m2m_dev);
++	/*
++	 * Stop both queues while the firmware can still answer, but keep the m2m
++	 * context until the session is off the core's list: a firmware event for
++	 * this session up to then (a restarted firmware's "invalid session" for the
++	 * close below) is handled through inst->m2m_ctx.
++	 */
++	v4l2_m2m_streamoff(filp, inst->m2m_ctx, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
++	v4l2_m2m_streamoff(filp, inst->m2m_ctx, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
+ 	mutex_lock(&inst->lock);
+ 	iris_session_close(inst);
+ 	iris_inst_change_state(inst, IRIS_INST_DEINIT);
+@@ -329,6 +335,8 @@ int iris_close(struct file *filp)
+ 	iris_check_num_queued_internal_buffers(inst, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+ 	iris_remove_session(inst);
+ 	mutex_unlock(&inst->lock);
++	v4l2_m2m_ctx_release(inst->m2m_ctx);
++	v4l2_m2m_release(inst->m2m_dev);
+ 	iris_inst_put(inst);
+ 
+ 	return 0;

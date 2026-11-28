@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Philippe Simons <simons.philippe@gmail.com>
+Date: Sat, 28 Nov 2026 21:55:00 +0100
+Subject: [PATCH] media: iris: flush both ports when gen1 capture stops
+ mid-decode
+
+Killing an ffmpeg h264_v4l2m2m decode on SM8250 wedges the video core
+after a few tries: the close takes about ten seconds, every later
+session fails with "session open failed", and the core never collapses
+("skip power collapse, wfi=0x1, idle=0x40000000"). Only a reboot
+recovers it.
+
+The close stops the CAPTURE queue first, and gen1 sends
+HFI_FLUSH_OUTPUT for that while the session is still decoding. Now and
+then the firmware never answers it: the killed process waits in
+iris_close() -> iris_wait_for_session_response(), the instance goes to
+IRIS_INST_ERROR when the flush times out, and the firmware takes no
+further command.
+
+Venus drives the same firmware and flushes both ports when CAPTURE stops
+during decoding (vdec_stop_capture(), VENUS_DEC_STATE_DECODING); it
+flushes the output port alone only for a resolution change. Do the
+same: HFI_FLUSH_ALL on a CAPTURE stop, HFI_FLUSH_OUTPUT only while
+IRIS_INST_SUB_DRC is set. Gen2 is unchanged.
+
+MANGMI Pocket Max (SM8250), 1080p H.264, ffmpeg killed with SIGKILL
+0.1-0.9 s into the decode: the stock module wedged within 2 to 8 kills
+in each of four runs; with this change 80 kills (56 of them closing a
+STREAMING session) left no error and the next decode worked. A
+720p -> 1080p -> 480p stream still decodes all 180 frames bit-exact
+against software decoding.
+
+Signed-off-by: Philippe Simons <simons.philippe@gmail.com>
+---
+ drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -219,10 +219,16 @@ static int iris_hfi_gen1_session_stop(st
+ 		 */
+ 		if (inst->state == IRIS_INST_STREAMING ||
+ 		    inst->sub_state & IRIS_INST_SUB_LOAD_RESOURCES) {
++			/*
++			 * As venus does, flush the output port alone only for a source
++			 * change. Mid-decode the gen1 firmware may never answer an
++			 * output-only flush, and it then stays hung.
++			 */
+ 			if (V4L2_TYPE_IS_OUTPUT(plane))
+ 				flush_type = HFI_FLUSH_ALL;
+ 			else if (V4L2_TYPE_IS_CAPTURE(plane))
+-				flush_type = HFI_FLUSH_OUTPUT;
++				flush_type = (inst->sub_state & IRIS_INST_SUB_DRC) ?
++					     HFI_FLUSH_OUTPUT : HFI_FLUSH_ALL;
+ 
+ 			reinit_completion(&inst->flush_completion);
+ 

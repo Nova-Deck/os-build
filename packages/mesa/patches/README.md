@@ -146,8 +146,9 @@ in the PKGBUILD's `prepare()`.
   (`*** gpu fault: ... dir=WRITE type=PERMISSION source=BR_SP`, about 3 per draw) on one tess shape:
   32 output control points with 17 components of per-vertex output (`MESASYNTH_FILTER="tess-static
   in=1 out=32 ex=4 quads"`). `out=16 ex=4` and `out=32 ex=0` are clean. So it is a fault Turnip
-  already had on a8xx, unrelated to these patches, and probably a too-small HS output area. The A650
-  and A750 runs were not checked for `gpu fault` lines.
+  already had on a8xx, unrelated to these patches, and probably a too-small HS output area. GLES tess
+  (`gl-tess`) faults the same way there, on more shapes. The Pocket Max (A650) has none: 0 faults
+  over the full Vulkan and GL tess matrices and the shape above alone. The A750 is still unchecked.
 
 - **0015-freedreno-modify-hs-programming-in-gallium.patch** — upstream 63edd5e7321 (mesa!45416,
   Qualcomm), after 26.3.1: the GL half of 0009, the same change for freedreno. `PC_HS_PARAM_0`

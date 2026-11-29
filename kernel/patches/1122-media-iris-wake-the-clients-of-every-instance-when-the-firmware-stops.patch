@@ -1,0 +1,47 @@
+From: sunshineinabox <aqemail@gmail.com>
+Date: Sun, 29 Nov 2026 02:34:59 -0800
+Subject: [PATCH] media: iris: wake the clients of every instance when the
+ firmware stops
+
+On a system error iris marks every instance as failed and restarts the
+firmware, but nothing wakes the instances' queues, so a client waiting in
+poll() or DQBUF for a buffer that will never come waits forever. FFmpeg's
+v4l2m2m decoder did after a firmware fatal error on SM6115 (gen2). Error
+each instance's queues, as a session error does, so its client sees the
+failure and can close or start again.
+
+[novadeck: retroforge 1494, body identical; regenerated against 7.3.6 +
+kernel/patches 0001-1121, hunk offsets only.]
+---
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+index 7aab4cb..a39bb95 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+@@ -221,8 +221,10 @@ iris_hfi_gen1_sys_event_notify(struct iris_core *core, void *packet)
+ 	core->state = IRIS_CORE_ERROR;
+ 
+ 	mutex_lock(&core->lock);
+-	list_for_each_entry(instance, &core->instances, list)
++	list_for_each_entry(instance, &core->instances, list) {
++		iris_vb2_queue_error(instance);
+ 		iris_inst_change_state(instance, IRIS_INST_ERROR);
++	}
+ 	mutex_unlock(&core->lock);
+ 
+ 	schedule_delayed_work(&core->sys_error_handler, msecs_to_jiffies(10));
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c
+index 1ea32fd..f05c38c 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c
+@@ -281,8 +281,10 @@ static int iris_hfi_gen2_handle_system_error(struct iris_core *core,
+ 	core->state = IRIS_CORE_ERROR;
+ 
+ 	mutex_lock(&core->lock);
+-	list_for_each_entry(instance, &core->instances, list)
++	list_for_each_entry(instance, &core->instances, list) {
++		iris_vb2_queue_error(instance);
+ 		iris_inst_change_state(instance, IRIS_INST_ERROR);
++	}
+ 	mutex_unlock(&core->lock);
+ 
+ 	schedule_delayed_work(&core->sys_error_handler, msecs_to_jiffies(10));

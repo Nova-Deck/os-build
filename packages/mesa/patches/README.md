@@ -94,7 +94,7 @@ in the PKGBUILD's `prepare()`.
   to the control shader's output vertex count; with more input control points than that, the GPU
   hangs. Now the larger of the two, as Qualcomm's driver does. Found with the CTS on an A650
   (`dEQP-VK.tessellation.misc_draw.triangles_instances`: 4 points in, 3 out). All our GPUs. The
-  same MR's freedreno (GL) half, 63edd5e7321, is not taken. Drop at the bump that carries it.
+  same MR's freedreno (GL) half is 0015. Drop at the bump that carries it.
 
 - **0010-ir3-sched-don-t-walk-use-sets-for-every-candidate.patch** — sunshineinabox, retroforge
   `0029` (c7eea92), not posted upstream yet, body identical. ir3's pre-RA scheduler walked each
@@ -116,6 +116,44 @@ in the PKGBUILD's `prepare()`.
   **HW check owed (0009-0011):** none of our boards has run them. Play a DXVK title and a
   tessellating one on one a6xx and one a7xx board and watch for corruption or hangs
   (`dmesg | grep -c hangcheck`).
+
+  **Synthetic checks** (`tools/mesa-synth`, Pocket Max, 2026-11-29), the installed driver against a
+  baseline built from 0003-0006 only. For the compile times both sides are built with the same flags,
+  with the session frozen, two interleaved rounds that agree within 1%:
+  - 0007: five formats (rgba8, rgba16f, r32f, r32ui, rgba8ui), exact on both through render ->
+    imageStore -> FBO read, FBO draw, texelFetch, second store. A 1024x1024x16 RGBA16F array store
+    takes 14.4 ms on the baseline and 4.9 ms patched.
+  - 0008: the baseline exposes no `storageBuffer8BitAccess`. Patched, 8-bit arithmetic, scattered
+    byte stores, every-third-byte stores and a std430 struct with 8-bit members are exact.
+    `uniformAndStorageBuffer8BitAccess` and `storagePushConstant8` stay off.
+  - 0009: 1,008 tess configs per driver (1-32 input x 1-32 output control points, three domains;
+    static, dynamic, instanced, and rasterized from a vertex buffer), exact on BOTH, no hangcheck.
+    The CTS hang it was found with is not reproduced here. On a6xx gen3 and a7xx the VS runs
+    outside the HS wave (`tess_use_shared`); a8xx does not use that path, so the Odin 3 is where
+    this test could tell the two drivers apart.
+  - 0010: 1000/4000/8000 unrolled loads from one SSBO, exact, compile time unchanged (within 0.5%).
+  - 0011: an FS with 256/1024/2048 hoistable uniform expressions and a VS reading a UBO, exact,
+    compiling 9.5% / 7.5% / 8.3% faster (2048: 65.6 s -> 60.4 s).
+
+  Pocket FIT (A750), same day, same method: every check exact on both drivers, no hangcheck.
+  0007 makes no difference (3.6 vs 3.5 ms; the A750 has UAV UBWC), the baseline already exposes
+  8-bit storage, 0009 is exact on both, 0010 makes no difference, and 0011 compiles 8% / 11% / 11%
+  faster (2048: 19.5 s -> 17.4 s).
+
+  Odin 3 (A830, a8xx: VS in the HS wave, the case 0009 is about), same day: every check exact on
+  both drivers, 0009's included, so the bug is not reproduced on a8xx either, and there is no
+  hangcheck. But every driver, patched or not, takes GPU write faults
+  (`*** gpu fault: ... dir=WRITE type=PERMISSION source=BR_SP`, about 3 per draw) on one tess shape:
+  32 output control points with 17 components of per-vertex output (`MESASYNTH_FILTER="tess-static
+  in=1 out=32 ex=4 quads"`). `out=16 ex=4` and `out=32 ex=0` are clean. So it is a fault Turnip
+  already had on a8xx, unrelated to these patches, and probably a too-small HS output area. The A650
+  and A750 runs were not checked for `gpu fault` lines.
+
+- **0015-freedreno-modify-hs-programming-in-gallium.patch** — upstream 63edd5e7321 (mesa!45416,
+  Qualcomm), after 26.3.1: the GL half of 0009, the same change for freedreno. `PC_HS_PARAM_0`
+  moves from `emit_vpc()` (`tcs_vertices_out`) to `setup_stateobj()`, as
+  `MAX2(patch_control_points, tcs_vertices_out)`. All our GPUs. Retroforge carries only the Turnip
+  half, so this comes from upstream directly. Drop at the bump that carries it, together with 0009.
 
 ## Dropped
 

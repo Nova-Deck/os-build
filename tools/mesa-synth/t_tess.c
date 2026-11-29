@@ -129,6 +129,23 @@ bool wanted(char *name)
     return ok;
 }
 
+uint32_t tess_patches(void)
+{
+    static uint32_t n;
+    if (n) return n;
+    n = PATCHES_DEFAULT;
+    const char *s = getenv("MESASYNTH_PATCHES");
+    if (s && *s) {
+        char *end;
+        long v = strtol(s, &end, 10);
+        if (*end || v < 1 || v > PATCHES_MAX)
+            fprintf(stderr, "MESASYNTH_PATCHES=%s is not 1..%d, using %u\n", s, PATCHES_MAX, n);
+        else
+            n = (uint32_t)v;
+    }
+    return n;
+}
+
 uint32_t vdata_at(uint32_t v) { return (v * 2654435761u) ^ (v >> 3) ^ 0x1234u; }
 
 // Reference for one patch; writes into the region `o` (GRID entries), sentinel elsewhere.
@@ -405,7 +422,7 @@ void test_tess(void)
             if (failed[m][dom])
                 fail(name, "%d/%d configs wrong", failed[m][dom], configs[m][dom]);
             else
-                pass(name, "%d configs (in 1..32 x out 1..32, %d patches)", configs[m][dom], PATCHES);
+                pass(name, "%d configs (in 1..32 x out 1..32, %u patches)", configs[m][dom], PATCHES);
             free(name);
         }
 }

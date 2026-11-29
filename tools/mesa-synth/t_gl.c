@@ -540,7 +540,7 @@ void test_gl_tess(void)
             if (failed[m][dom])
                 fail(name, "%d/%d configs wrong", failed[m][dom], configs[m][dom]);
             else
-                pass(name, "%d configs (in 1..32 x out 1..32, %d patches)", configs[m][dom], PATCHES);
+                pass(name, "%d configs (in 1..32 x out 1..32, %u patches)", configs[m][dom], PATCHES);
             free(name);
         }
     free(sentinel);

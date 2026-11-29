@@ -56,7 +56,7 @@ frame cap, less GPU time is less work per frame. A game that cannot reach the ca
 (it reads over 100%: overlapping submits are each counted); read `DXVK_HUD=fps` there instead.
 
 `MESASYNTH_FILTER=<substring>` limits `tess` / `gl-tess` to the configs whose name contains it
-(see #164).
+(see #164). `MESASYNTH_PATCHES=<n>` (1..4096, default 257) sets the patches per draw for both.
 
 ## Limits
 

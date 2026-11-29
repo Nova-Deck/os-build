@@ -1,0 +1,205 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sunshineinabox <aqemail@gmail.com>
+Date: Sat, 28 Nov 2026 13:30:00 -0800
+Subject: [PATCH] ir3: limit the preamble to the safe constlen if it can't fit
+ anyway
+
+When the preamble candidates don't fit in the free const space, the
+preamble fills the const file up to the stage's limit. That puts the
+variant over the safe constlen, so turnip also compiles a safe-constlen
+variant, and ir3_trim_constlen() picks it whenever another stage in the
+pipeline uses any consts. The first compile is wasted.
+
+In that case only give the preamble the space below the safe constlen,
+and keep the rest of the variant under it too, so a single variant is
+enough. To do this, add a storage_size_cb to nir_opt_preamble that lets
+the driver adjust the storage size once it knows how much the candidates
+need.
+
+Shaders whose preamble fits are not affected.
+---
+ src/compiler/nir/nir.h                   |  7 ++++++
+ src/compiler/nir/nir_opt_preamble.c      | 13 +++++++----
+ src/freedreno/ir3/ir3_nir.c              | 15 ++++++++++++
+ src/freedreno/ir3/ir3_nir.h              |  4 ++++
+ src/freedreno/ir3/ir3_nir_opt_preamble.c | 29 ++++++++++++++++++++++++
+ src/freedreno/ir3/ir3_shader.h           |  7 +++++-
+ 6 files changed, 70 insertions(+), 5 deletions(-)
+
+diff --git a/src/compiler/nir/nir.h b/src/compiler/nir/nir.h
+index 5a908de..b3f3bb6 100644
+--- a/src/compiler/nir/nir.h
++++ b/src/compiler/nir/nir.h
+@@ -7415,6 +7415,13 @@ typedef struct nir_opt_preamble_options {
+     */
+    nir_instr_filter_cb avoid_instr_cb;
+ 
++   /* Optional. Called with the total size of all candidates, in def_size
++    * units, before any of them are picked. It may lower the sizes in
++    * storage_size, which start out as preamble_storage_size.
++    */
++   void (*storage_size_cb)(unsigned wanted_size, unsigned *storage_size,
++                           const void *data);
++
+    const void *cb_data;
+ } nir_opt_preamble_options;
+ 
+diff --git a/src/compiler/nir/nir_opt_preamble.c b/src/compiler/nir/nir_opt_preamble.c
+index 3796b80..b0a87f7 100644
+--- a/src/compiler/nir/nir_opt_preamble.c
++++ b/src/compiler/nir/nir_opt_preamble.c
+@@ -886,6 +886,11 @@ nir_opt_preamble(nir_shader *shader, const nir_opt_preamble_options *options,
+       return false;
+    }
+ 
++   unsigned storage_size[nir_preamble_num_classes];
++   memcpy(storage_size, options->preamble_storage_size, sizeof(storage_size));
++   if (options->storage_size_cb)
++      options->storage_size_cb(total_size, storage_size, options->cb_data);
++
+    /* Step 4: Figure out which candidates we're going to replace and assign an
+     * offset. Assuming there is no expression sharing, this is similar to the
+     * 0-1 knapsack problem, except when there is a gap introduced by
+@@ -893,7 +898,7 @@ nir_opt_preamble(nir_shader *shader, const nir_opt_preamble_options *options,
+     * divided by size.
+     */
+    if (multiple_classes ||
+-       (((*size) + total_size) > options->preamble_storage_size[0])) {
++       (((*size) + total_size) > storage_size[0])) {
+ 
+       qsort(candidates, num_candidates, sizeof(*candidates), candidate_sort);
+    }
+@@ -903,9 +908,9 @@ nir_opt_preamble(nir_shader *shader, const nir_opt_preamble_options *options,
+       nir_preamble_class c = state->class;
+       size[c] = ALIGN_POT(size[c], state->align);
+ 
+-      assert(c < ARRAY_SIZE(options->preamble_storage_size));
++      assert(c < ARRAY_SIZE(storage_size));
+ 
+-      if (size[c] + state->size > options->preamble_storage_size[c]) {
++      if (size[c] + state->size > storage_size[c]) {
+          /* If there's only a single class and it's full, early-exit. If we have
+           * multiple classes, we do not early-exit as one class filling up does
+           * not necessarily mean the others are. This could be optimized but
+@@ -918,7 +923,7 @@ nir_opt_preamble(nir_shader *shader, const nir_opt_preamble_options *options,
+          state->class = nir_preamble_class_general;
+          c = state->class;
+          size[c] = ALIGN_POT(size[c], state->align);
+-         if (size[c] + state->size > options->preamble_storage_size[c])
++         if (size[c] + state->size > storage_size[c])
+             continue;
+       }
+ 
+diff --git a/src/freedreno/ir3/ir3_nir.c b/src/freedreno/ir3/ir3_nir.c
+index 9540353..81980c7 100644
+--- a/src/freedreno/ir3/ir3_nir.c
++++ b/src/freedreno/ir3/ir3_nir.c
+@@ -2107,6 +2107,21 @@ ir3_const_state_get_free_space(const struct ir3_shader_variant *v,
+    return free_space_vec4;
+ }
+ 
++/* Like ir3_const_state_get_free_space(), but with an explicit limit. */
++uint32_t
++ir3_const_state_get_free_space_below(const struct ir3_shader_variant *v,
++                                     const struct ir3_const_state *const_state,
++                                     uint32_t align_vec4,
++                                     uint32_t max_const_vec4)
++{
++   uint32_t used_vec4 =
++      align(const_state->allocs.max_const_offset_vec4, align_vec4) +
++      const_state->allocs.reserved_vec4;
++   if (used_vec4 >= max_const_vec4)
++      return 0;
++   return ROUND_DOWN_TO(max_const_vec4 - used_vec4, align_vec4);
++}
++
+ gl_system_value
+ ir3_nir_intrinsic_barycentric_sysval(nir_intrinsic_instr *intr)
+ {
+diff --git a/src/freedreno/ir3/ir3_nir.h b/src/freedreno/ir3/ir3_nir.h
+index 4e9cff9..224f7a4 100644
+--- a/src/freedreno/ir3/ir3_nir.h
++++ b/src/freedreno/ir3/ir3_nir.h
+@@ -84,6 +84,10 @@ void ir3_setup_const_state(nir_shader *nir, struct ir3_shader_variant *v,
+ uint32_t ir3_const_state_get_free_space(const struct ir3_shader_variant *v,
+                                         const struct ir3_const_state *const_state,
+                                         uint32_t align_vec4);
++uint32_t ir3_const_state_get_free_space_below(const struct ir3_shader_variant *v,
++                                              const struct ir3_const_state *const_state,
++                                              uint32_t align_vec4,
++                                              uint32_t max_const_vec4);
+ void ir3_const_alloc(struct ir3_const_allocations *const_alloc,
+                      enum ir3_const_alloc_type type, uint32_t size_vec4,
+                      uint32_t align_vec4);
+diff --git a/src/freedreno/ir3/ir3_nir_opt_preamble.c b/src/freedreno/ir3/ir3_nir_opt_preamble.c
+index 53bce13..ed256a9 100644
+--- a/src/freedreno/ir3/ir3_nir_opt_preamble.c
++++ b/src/freedreno/ir3/ir3_nir_opt_preamble.c
+@@ -278,6 +278,33 @@ avoid_instr(const nir_instr *instr, const void *data)
+    return intrin->intrinsic == nir_intrinsic_bindless_resource_ir3;
+ }
+ 
++/* If the candidates don't fit, the preamble ends up filling the const file
++ * and the variant goes over the safe constlen. ir3_trim_constlen() then picks
++ * the safe variant whenever another stage uses consts, so compiling this one
++ * is wasted. Limit the preamble to the space below the safe constlen instead,
++ * unless the other consts already exceed it.
++ */
++static void
++limit_storage_size(unsigned wanted_size, unsigned *storage_size,
++                   const void *data)
++{
++   struct ir3_shader_variant *v = (struct ir3_shader_variant *)data;
++   unsigned *general = &storage_size[nir_preamble_class_general];
++
++   if (wanted_size <= *general)
++      return;
++
++   unsigned safe_size =
++      ir3_const_state_get_free_space_below(v, ir3_const_state(v),
++                                           v->compiler->const_upload_unit,
++                                           _ir3_max_const(v, true)) * 4;
++   if (safe_size == 0 || safe_size >= *general)
++      return;
++
++   *general = safe_size;
++   v->safe_constlen_budget = true;
++}
++
+ bool
+ ir3_nir_opt_preamble(nir_shader *nir, struct ir3_shader_variant *v)
+ {
+@@ -304,6 +331,8 @@ ir3_nir_opt_preamble(nir_shader *nir, struct ir3_shader_variant *v)
+       .instr_cost_cb = instr_cost,
+       .avoid_instr_cb = avoid_instr,
+       .rewrite_cost_cb = rewrite_cost,
++      .storage_size_cb =
++         (v->binning_pass || v->key.safe_constlen) ? NULL : limit_storage_size,
+       .cb_data = v,
+    };
+ 
+diff --git a/src/freedreno/ir3/ir3_shader.h b/src/freedreno/ir3/ir3_shader.h
+index 70bdda3..1af2356 100644
+--- a/src/freedreno/ir3/ir3_shader.h
++++ b/src/freedreno/ir3/ir3_shader.h
+@@ -662,6 +662,11 @@ struct ir3_shader_variant {
+ 
+    struct ir3_shader_key key;
+ 
++   /* Set by ir3_nir_opt_preamble() when it limited the preamble to the safe
++    * constlen, in which case the rest of the variant stays below it too.
++    */
++   bool safe_constlen_budget;
++
+    /* vertex shaders can have an extra version for hwbinning pass,
+     * which is pointed to by so->binning:
+     */
+@@ -1196,7 +1201,7 @@ _ir3_max_const(const struct ir3_shader_variant *v, bool safe_constlen)
+ static inline unsigned
+ ir3_max_const(const struct ir3_shader_variant *v)
+ {
+-   return _ir3_max_const(v, v->key.safe_constlen);
++   return _ir3_max_const(v, v->key.safe_constlen || v->safe_constlen_budget);
+ }
+ 
+ int32_t ir3_evaluate_src_mods(int32_t val, unsigned flags);

@@ -1,0 +1,191 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sunshineinabox <aqemail@gmail.com>
+Date: Sat, 28 Nov 2026 12:30:00 -0800
+Subject: [PATCH] ir3/sched: don't walk use sets for every candidate
+
+nearest_use() and is_only_nonscheduled_use() iterate over all uses of a
+value, and they are called for each ready instruction on every
+scheduling step. In large shaders where a value has thousands of uses,
+e.g. a descriptor or base address in a fully unrolled loop, this ends up
+dominating compile time.
+
+Keep a count of the unscheduled uses of each node instead, plus the uses
+sorted by ip with a cursor to the first unscheduled one. Uses only ever
+go from unscheduled to scheduled, so both helpers return the same
+results as before and the schedule doesn't change.
+
+This makes
+dEQP-VK.spirv_assembly.instruction.graphics.8bit_storage.struct_mixed_types.storage_buffer_geom
+compile about 25% faster.
+---
+ src/freedreno/ir3/ir3_sched.c | 106 +++++++++++++++++++++++++++++++---
+ 1 file changed, 98 insertions(+), 8 deletions(-)
+
+diff --git a/src/freedreno/ir3/ir3_sched.c b/src/freedreno/ir3/ir3_sched.c
+index 3f7bb6f..9e3f4a2 100644
+--- a/src/freedreno/ir3/ir3_sched.c
++++ b/src/freedreno/ir3/ir3_sched.c
+@@ -151,6 +151,15 @@ struct ir3_sched_node {
+     * register pressure (or at least are neutral)
+     */
+    bool output;
++
++   /* Number of uses that aren't scheduled yet, and the uses sorted by ip
++    * with the index of the first unscheduled one, so that we don't have to
++    * walk instr->uses for every candidate.
++    */
++   unsigned unscheduled_uses;
++   struct ir3_instruction **uses_by_ip;
++   unsigned uses_by_ip_count;
++   unsigned first_unscheduled_use;
+ };
+ 
+ #define foreach_sched_node(__n, __list)                                        \
+@@ -168,6 +177,56 @@ is_scheduled(struct ir3_instruction *instr)
+    return !!(instr->flags & IR3_INSTR_MARK);
+ }
+ 
++static void
++init_unscheduled_uses(struct ir3_instruction *instr)
++{
++   struct ir3_sched_node *n = instr->data;
++
++   n->unscheduled_uses = 0;
++   n->uses_by_ip = NULL;
++   n->uses_by_ip_count = 0;
++   n->first_unscheduled_use = 0;
++
++   foreach_ssa_use (use, instr) {
++      if (!is_scheduled(use))
++         n->unscheduled_uses++;
++   }
++}
++
++/* Whether src already appears in instr's sources before index n. */
++static bool
++src_seen_before(struct ir3_instruction *instr, struct ir3_instruction *src,
++                unsigned n)
++{
++   for (unsigned i = 0; i < n; i++) {
++      struct ir3_instruction **srcp = __ssa_srcp_n(instr, i);
++      if (srcp && *srcp == src)
++         return true;
++   }
++
++   return false;
++}
++
++/* Update the unscheduled use counts of instr's sources once it is scheduled. */
++static void
++update_unscheduled_uses(struct ir3_instruction *instr)
++{
++   foreach_ssa_src_n (src, i, instr) {
++      if (src->block != instr->block || !src->uses)
++         continue;
++
++      if (src_seen_before(instr, src, i))
++         continue;
++
++      if (!_mesa_set_search(src->uses, instr))
++         continue;
++
++      struct ir3_sched_node *sn = src->data;
++      assert(sn->unscheduled_uses > 0);
++      sn->unscheduled_uses--;
++   }
++}
++
+ /* check_src_cond() passing the user and ir3_sched_ctx. */
+ static bool
+ sched_check_src_cond(struct ir3_instruction *instr,
+@@ -304,6 +363,7 @@ schedule(struct ir3_sched_ctx *ctx, struct ir3_instruction *instr)
+    }
+ 
+    instr->flags |= IR3_INSTR_MARK;
++   update_unscheduled_uses(instr);
+ 
+    di(instr, "schedule");
+ 
+@@ -553,6 +613,15 @@ check_instr(struct ir3_sched_ctx *ctx, struct ir3_sched_notes *notes,
+    return true;
+ }
+ 
++static int
++cmp_use_ip(const void *a, const void *b)
++{
++   const struct ir3_instruction *ua = *(struct ir3_instruction *const *)a;
++   const struct ir3_instruction *ub = *(struct ir3_instruction *const *)b;
++
++   return (ua->ip > ub->ip) - (ua->ip < ub->ip);
++}
++
+ /* Find the instr->ip of the closest use of an instruction, in
+  * pre-sched order.  This isn't going to be the same as post-sched
+  * order, but it is a reasonable approximation to limit scheduling
+@@ -567,10 +636,24 @@ check_instr(struct ir3_sched_ctx *ctx, struct ir3_sched_notes *notes,
+ static int
+ nearest_use(struct ir3_instruction *instr)
+ {
++   struct ir3_sched_node *n = instr->data;
++
++   if (!n->uses_by_ip && instr->uses && instr->uses->entries) {
++      n->uses_by_ip = ralloc_array(n, struct ir3_instruction *,
++                                   instr->uses->entries);
++      foreach_ssa_use (use, instr)
++         n->uses_by_ip[n->uses_by_ip_count++] = use;
++      qsort(n->uses_by_ip, n->uses_by_ip_count, sizeof(n->uses_by_ip[0]),
++            cmp_use_ip);
++   }
++
++   while (n->first_unscheduled_use < n->uses_by_ip_count &&
++          is_scheduled(n->uses_by_ip[n->first_unscheduled_use]))
++      n->first_unscheduled_use++;
++
+    unsigned nearest = ~0;
+-   foreach_ssa_use (use, instr)
+-      if (!is_scheduled(use))
+-         nearest = MIN2(nearest, use->ip);
++   if (n->first_unscheduled_use < n->uses_by_ip_count)
++      nearest = n->uses_by_ip[n->first_unscheduled_use]->ip;
+ 
+    /* slight hack.. this heuristic tends to push bary.f's to later
+     * in the shader, closer to their uses.  But we actually would
+@@ -587,12 +670,13 @@ static bool
+ is_only_nonscheduled_use(struct ir3_instruction *instr,
+                          struct ir3_instruction *use)
+ {
+-   foreach_ssa_use (other_use, instr) {
+-      if (other_use != use && !is_scheduled(other_use))
+-         return false;
+-   }
++   struct ir3_sched_node *n = instr->data;
++   unsigned others = n->unscheduled_uses;
+ 
+-   return true;
++   if (others && !is_scheduled(use) && _mesa_set_search(instr->uses, use))
++      others--;
++
++   return others == 0;
+ }
+ 
+ static unsigned
+@@ -986,6 +1070,9 @@ split_addr(struct ir3_sched_ctx *ctx, struct ir3_instruction **addr,
+       }
+    }
+ 
++   if (new_addr)
++      init_unscheduled_uses(new_addr);
++
+    /* all remaining indirects remapped to new addr: */
+    *addr = NULL;
+ 
+@@ -1154,6 +1241,9 @@ sched_dag_init(struct ir3_sched_ctx *ctx)
+    foreach_instr (instr, &ctx->unscheduled_list)
+       sched_node_add_deps(ctx, instr);
+ 
++   foreach_instr (instr, &ctx->unscheduled_list)
++      init_unscheduled_uses(instr);
++
+    dag_traverse_bottom_up(ctx->dag, sched_dag_max_delay_cb, NULL);
+ }
+ 

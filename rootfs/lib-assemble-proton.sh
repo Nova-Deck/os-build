@@ -105,7 +105,9 @@ PYVDF
 # vkGetPhysicalDeviceFeatures2 over the Vulkan 1.1-1.4 feature structs, and reduces each device to
 # a SET OF FEATURE NAMES that came back true. Adding a name to the list it checks is the whole fix;
 # vulkan.py already declares the field. A7xx keeps DXVK 3 with no per-device knowledge anywhere,
-# and the day Turnip gains 8-bit storage on a6xx, this corrects itself.
+# and the day Turnip gains 8-bit storage on a6xx, this corrects itself. Our mesa 0008 does exactly
+# that for the A650, so with it every board we ship keeps DXVK 3; the widening stays for any GPU
+# that still lacks the feature.
 #
 # KNOWN LIMIT, stated so a green build is not mistaken for a working device: the probe fails OPEN
 # (`if not primary_category: return True`). proton runs inside SLR4, where the ICD arrives via the
@@ -154,7 +156,7 @@ open(path, "w").write(
     text[:match.start()] + match.group(1) + "[" + widened + "]" + match.group(3) + text[match.end():])
 PYDXVK
 
-  echo "  widened the CachyOS DXVK probe with storageBuffer8BitAccess (a6xx falls back to dxvk-sarek)"
+  echo "  widened the CachyOS DXVK probe with storageBuffer8BitAccess (a GPU without it falls back to dxvk-sarek)"
 }
 
 COMPAT_DIR="$stage/usr/share/steam/compatibilitytools.d"

@@ -58,6 +58,65 @@ in the PKGBUILD's `prepare()`.
 
   **HW check owed:** none of our boards has been measured with or without it.
 
+- **0007-freedreno-a6xx-demote-ubwc-images-that-shaders-write.patch** — sunshineinabox
+  (2026-11-24), retroforge `0023` (f37f680), not posted upstream, body identical. Before a7xx
+  (no `supports_uav_ubwc`), shader stores into a UBWC image are many times slower than into a
+  tiled one. Turnip never compresses storage images on those GPUs; freedreno kept UBWC unless the
+  shader declared the image coherent or volatile. Now an image a shader writes is demoted once, at
+  its first bind for writes. GL only, and on our boards the A650 (SM8250) only: A740, A750 and A830
+  have `supports_uav_ubwc` and are untouched. Their case, on an A610: Unity's MSVO pass writes
+  R16F atlases, 12.1 -> 2.0 ms for that dispatch, Megabonk +20% in game.
+
+- **0008-tu-enable-8-bit-storage-on-a6xx-gen3.patch** — sunshineinabox (2026-09-27), retroforge
+  `0026` (cb95fda), body identical. Upstream turned down the one-line version (mesa!45995: a6xx
+  cannot address one descriptor at 8, 16 and 32 bits); this one is not posted. a6xx gen3 has no
+  `isam.v`, so a storage buffer already takes a 16-bit and a 32-bit descriptor; this adds a third,
+  R8_UINT, for 8-bit loads and stores, and turns on `storage_8bit`. The descriptor stride becomes
+  3, so resource indices are a multiply instead of a shift (on every GPU; same result where the
+  stride is a power of two). On our boards only the A650 is gen3.
+
+  Why it matters: DXVK 3 requires `storageBuffer8BitAccess`. Without it, Valve's
+  `proton_11-arm64` (DXVK 3.1.1) and GE find no adapter on SM8250, and CachyOS falls back to
+  dxvk-sarek through `widen_dxvk_probe()` (`rootfs/lib-assemble-proton.sh`). With it, CachyOS
+  picks DXVK 3 on the A650 too. Their checks, on a Retroid Pocket 5 (SM8250): an 8-bit compute
+  check 24/24 against the CPU (stock Turnip forced to `storage_8bit`: 0/24); Vulkan CTS 1.4.6.2,
+  the 8/16-bit storage groups 456 -> 498 pass and the ssbo, binding_model, descriptor_indexing,
+  robustness, atomics, compute, memory_model and push_descriptor groups 152,229 -> 153,887 pass,
+  none failing either way.
+
+  **HW check owed (Pocket Max):** `vulkaninfo` shows `storageBuffer8BitAccess = true`; a D3D11
+  title under CachyOS now loads DXVK 3, not sarek (hash the prefix DLLs), and its frame rate
+  against sarek (Black The Fall was GPU-bound at 98% on sarek); a D3D11 title under
+  `proton_11-arm64`.
+
+- **0009-tu-modify-hull-shader-programming.patch** — upstream af60682ce52 (mesa!45416, Qualcomm),
+  after 26.3.1, cherry-pick as carried by retroforge `0027` (f7e72e5). Turnip set `PC_HS_PARAM_0`
+  to the control shader's output vertex count; with more input control points than that, the GPU
+  hangs. Now the larger of the two, as Qualcomm's driver does. Found with the CTS on an A650
+  (`dEQP-VK.tessellation.misc_draw.triangles_instances`: 4 points in, 3 out). All our GPUs. The
+  same MR's freedreno (GL) half, 63edd5e7321, is not taken. Drop at the bump that carries it.
+
+- **0010-ir3-sched-don-t-walk-use-sets-for-every-candidate.patch** — sunshineinabox, retroforge
+  `0029` (c7eea92), not posted upstream yet, body identical. ir3's pre-RA scheduler walked each
+  value's use set for every ready instruction at every step, quadratic when a value has thousands
+  of uses. A count of unscheduled uses and an ip-sorted use list replace the walks. Compile time
+  only: their check found the disassembly byte-identical over ~181k CTS tests as A610, A650 and
+  A740 on drm-shim. All our GPUs.
+
+- **0011-ir3-limit-the-preamble-to-the-safe-constlen-if-it-can-t-fit.patch** — sunshineinabox,
+  retroforge `0030` (ca0e245), not posted upstream yet, body identical. When everything worth
+  hoisting into the preamble does not fit the free const space, the preamble filled the const file
+  to the stage limit; Turnip then compiled a second, safe-constlen variant (every variant over 100
+  vec4) and linked that one, throwing the first and costliest compile away. Now the preamble gets
+  only the space below the safe constlen in that case, so the variant is the only compile. Adds a
+  NIR hook (`storage_size_cb` in `nir_opt_preamble_options`). Shaders whose preamble fits are
+  unchanged: on drm-shim (A610, A650, A740), of ~36k sampled CTS tests all compile identically
+  but two, which now compile once to their old safe variant byte for byte. All our GPUs.
+
+  **HW check owed (0009-0011):** none of our boards has run them. Play a DXVK title and a
+  tessellating one on one a6xx and one a7xx board and watch for corruption or hangs
+  (`dmesg | grep -c hangcheck`).
+
 ## Dropped
 
 - **0001-add-a830-chip-id.patch** — dropped at the 26.3.0 bump. It registered extra Adreno 830

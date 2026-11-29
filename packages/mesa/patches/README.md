@@ -89,6 +89,12 @@ in the PKGBUILD's `prepare()`.
   against sarek (Black The Fall was GPU-bound at 98% on sarek); a D3D11 title under
   `proton_11-arm64`.
 
+  Pocket Max, 2026-11-29, one run each, Black The Fall at its title menu: sarek (CachyOS with
+  `PROTON_DXVK_SAREK=1`) ran 233 s and Valve's `proton_11-arm64` (DXVK 3.1.1, which 0008 lets find
+  the A650) ran 228 s, neither with a GPU fault. CachyOS's own DXVK 3.0.2 hung the GPU at about
+  60 s (`offending task: dxvk-submit`), which the other two runs put on that DXVK build. Since 0008,
+  `widen_dxvk_probe()` hands the A650 that build instead of sarek.
+
 - **0009-tu-modify-hull-shader-programming.patch** — upstream af60682ce52 (mesa!45416, Qualcomm),
   after 26.3.1, cherry-pick as carried by retroforge `0027` (f7e72e5). Turnip set `PC_HS_PARAM_0`
   to the control shader's output vertex count; with more input control points than that, the GPU
@@ -182,6 +188,32 @@ in the PKGBUILD's `prepare()`.
   titles (Super Meat Boy, Garage Circuit Rally, plus at least one Proton title) and watch for
   corruption. If anything reproduces, restore the patch from git history AND record what
   reproduced — the note that was always missing from it.
+
+- **Turnip autotune series (retroforge `0017`-`0019`, sunshineinabox), not taken** — measured
+  2026-11-29 and turned down. Its three patches are retroforge's, rebased onto 26.3.1 in their
+  ac7543b. 0017 replaces the bandwidth algorithm's byte-count weights with a per-GPU cost table
+  (rows for A610, A613, A650, A740, A750, A830) and is on by default for native Vulkan. 0018 is
+  `adapt` (`TU_AUTOTUNE_FLAGS=adapt`: time each pass and correct the prediction), off by default.
+  0019 is the probe that builds table rows. Their drirc file (`02-retroforge-turnip-autotune.conf`)
+  turns `adapt` on for every program and swaps upstream's `prefer_sysmem` for `bandwidth` under
+  DXVK and vkd3d. Their numbers were all on an A610, which none of our boards has.
+
+  On ours, measured with `tools/mesa-synth`, GPU pinned, the same spot each launch:
+  - Synthetic frame (six passes, each built so GMEM or sysmem clearly wins), total GPU time against
+    the per-pass best: on the Pocket Max (A650) +18.8% with 0017, +1.9% with upstream's model,
+    +0.9% with adapt. The A650 row picks sysmem for the two depth-heavy, overdrawn passes (gbuffer
+    1220 µs against 711 in GMEM, shadow 1100 against 589). On the Pocket FIT (A750) every mode
+    lands within 7.0-7.4%.
+  - Parking Garage Rally Circuit (Godot 4, native Vulkan through FEX), GPU busy at a 30 fps cap: on
+    the Pocket Max 21.20% with 0017, 21.10% upstream, 21.24% adapt (always GMEM 20.51%); on the
+    Odin 3 (A830) 5.53% in every mode.
+  - Black The Fall (D3D11 through DXVK, the drirc's case), Pocket Max, GPU-bound, `DXVK_HUD=fps`:
+    always GMEM 15.1 fps, always sysmem 14.3-15.8. With both bounds the same, no autotune setting
+    can beat `prefer_sysmem` there.
+
+  So 0017 is at best neutral in real games and loses on the A650 where its row is wrong, 0018 and
+  the drirc win nothing, and 0019 is a developer tool. Revisit with new rows, or for a game that
+  runs clearly faster under `TU_DEBUG=gmem` than by default.
 
 Patches apply `-p1` against the upstream mesa tree, in the order listed in
 [`../source.pin`](../source.pin)'s `patches:` line. If a declared patch is missing or fails to

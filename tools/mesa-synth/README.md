@@ -60,8 +60,10 @@ frame cap, less GPU time is less work per frame. A game that cannot reach the ca
 
 ## Limits
 
-- `tess` passes on the unpatched driver on the A650 (2026-11-29), although 0009 was found with a
-  CTS hang on an A650. On a6xx gen3 and a7xx the VS runs outside the HS wave (`tess_use_shared`);
-  a8xx (Odin 3) does not, so that is the board where it can tell the two apart.
+- `tess` and `gl-tess` pass on the unpatched driver on the A650, A750 and A830 (2026-11-29), so they
+  show no regression but do not reproduce the bug 0009/0015 fix (found with a CTS hang on an A650,
+  `dEQP-VK.tessellation.misc_draw.triangles_instances`).
+- On a8xx, count `gpu fault` lines in dmesg as well as the PASS lines: #164 corrupts nothing the
+  checks read back.
 - `compile` and `preamble` times are CPU-bound; compare drivers built with the same flags, interleaved.
 - `autotune` numbers depend on the GPU clock the governor gives; compare modes at the same cap.

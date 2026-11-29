@@ -1,0 +1,47 @@
+From a5c96db215b387518a6fd8e007ad40a561613c9d Mon Sep 17 00:00:00 2001
+From: Philippe Simons <simons.philippe@gmail.com>
+Date: Sun, 29 Nov 2026 23:00:00 +0100
+Subject: [PATCH] tu,freedreno: program PC_TF_BUFFER_SIZE per draw on a8xx
+
+Generated-by: LLM
+---
+ src/freedreno/vulkan/tu_cmd_buffer.cc          | 7 ++++++-
+ src/gallium/drivers/freedreno/a6xx/fd6_draw.cc | 5 ++++-
+ 2 files changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index b90e4e6..c2940fc 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -8748,8 +8748,13 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+             : 0;
+ 
+       /* For gen8 tess_bo is sized for two draws, adjust subdraw size accordingly: */
+-      if (CHIP >= A8XX)
++      if (CHIP >= A8XX) {
+          subdraw_size /= 2;
++         tu_cs_emit_regs(cs, PC_TF_BUFFER_SIZE(CHIP,
++            subdraw_size ? 2 * subdraw_size *
++                              ir3_tess_factor_stride(tes->variant->key.tessellation)
++                         : TU_TESS<CHIP>::FACTOR_SIZE));
++      }
+ 
+       /* convert from # of patches to draw count */
+       subdraw_size *= cmd->vk.dynamic_graphics_state.ts.patch_control_points;
+diff --git a/src/gallium/drivers/freedreno/a6xx/fd6_draw.cc b/src/gallium/drivers/freedreno/a6xx/fd6_draw.cc
+index 1c37567..7c4c503 100644
+--- a/src/gallium/drivers/freedreno/a6xx/fd6_draw.cc
++++ b/src/gallium/drivers/freedreno/a6xx/fd6_draw.cc
+@@ -439,8 +439,11 @@ draw_vbos(struct fd_context *ctx, const struct pipe_draw_info *info,
+       uint32_t subdraw_size = MIN2(FD6_TESS<CHIP>::FACTOR_SIZE / factor_stride,
+                                    FD6_TESS<CHIP>::PARAM_SIZE / (emit.hs->output_size * 4));
+       /* For gen8 tess_bo is sized for two draws, adjust subdraw size accordingly: */
+-      if (CHIP >= A8XX)
++      if (CHIP >= A8XX) {
+          subdraw_size /= 2;
++         with_crb (cs, 1)
++            crb.add(PC_TF_BUFFER_SIZE(CHIP, 2 * subdraw_size * factor_stride));
++      }
+ 
+       /* convert from # of patches to draw count */
+       subdraw_size *= ctx->patch_vertices;

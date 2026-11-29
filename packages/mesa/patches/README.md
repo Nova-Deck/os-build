@@ -148,19 +148,42 @@ in the PKGBUILD's `prepare()`.
 
   Odin 3 (A830, a8xx: VS in the HS wave, the case 0009 is about), same day: every check exact on
   both drivers, 0009's included, so the bug is not reproduced on a8xx either, and there is no
-  hangcheck. But every driver, patched or not, takes GPU write faults
-  (`*** gpu fault: ... dir=WRITE type=PERMISSION source=BR_SP`, about 3 per draw) on one tess shape:
-  32 output control points with 17 components of per-vertex output (`MESASYNTH_FILTER="tess-static
-  in=1 out=32 ex=4 quads"`). `out=16 ex=4` and `out=32 ex=0` are clean. So it is a fault Turnip
-  already had on a8xx, unrelated to these patches, and probably a too-small HS output area. GLES tess
-  (`gl-tess`) faults the same way there, on more shapes. The Pocket Max (A650) has none: 0 faults
-  over the full Vulkan and GL tess matrices and the shape above alone. The A750 is still unchecked.
+  hangcheck. But every driver, patched or not, takes GPU faults
+  (`*** gpu fault: ... source=BR_SP`) on large enough tess draws. Turnip already had them on a8xx,
+  unrelated to these patches. 0016 is the fix; see there.
 
 - **0015-freedreno-modify-hs-programming-in-gallium.patch** — upstream 63edd5e7321 (mesa!45416,
   Qualcomm), after 26.3.1: the GL half of 0009, the same change for freedreno. `PC_HS_PARAM_0`
   moves from `emit_vpc()` (`tcs_vertices_out`) to `setup_stateobj()`, as
   `MAX2(patch_control_points, tcs_vertices_out)`. All our GPUs. Retroforge carries only the Turnip
   half, so this comes from upstream directly. Drop at the bump that carries it, together with 0009.
+
+- **0016-tu-freedreno-program-pc-tf-buffer-size-per-draw-on-a8xx.patch** — ours (#164), not
+  upstream; mesa main still writes `PC_TF_BUFFER_SIZE` once. On a8xx a draw longer than one subdraw
+  is split in two, and the hardware starts the second part's patch IDs at about
+  `(PC_TF_BUFFER_SIZE / 2) / tess factor stride`, not at the subdraw size the driver programs.
+  Turnip and freedreno write the register once, at `0x4040`, so the second part starts around
+  patch 294 for quads, 411 for triangles and 685 for isolines. Times the TCS output stride, the TCS
+  writes and TES reads land past the end of the `tess` BO. On the Odin 3 that is Turnip's GPU
+  read-only command-stream BO right after it (`WRITE`/`PERMISSION` faults) or unmapped space
+  (`TRANSLATION`). A writable neighbour would take the writes silently. A draw that fits in one
+  subdraw never faults. This writes the register with each tess draw, next to
+  `CP_SET_SUBDRAW_SIZE`, as 2 × subdraw patches × factor stride, so the second part starts at the
+  subdraw size. Turnip's own comment says the blob sets it per draw. A8xx only.
+
+  Found and proved 2026-11-29 on the Odin 3 (A830) with a Turnip build carrying env knobs for the
+  subdraw size and this register (`tools/mesa-synth`, `MESASYNTH_PATCHES`):
+  - a subdraw forced to 200 patches: 200 patches clean, 201 faults
+  - the first fault sits on patch 294 (quads) and 685 (isolines) exactly, at the 1088 B stride the
+    driver reports for `out=32 ex=4` (the GLSL suggests more; linking packs the outputs)
+  - a subdraw divisor of 2, 4 or 8 leaves the fault addresses where they were
+  - the register per draw: 0 faults in all three domains from 124 to 4096 patches, and in the full
+    Vulkan `tess` suite at 257 and 1024 patches (without it: 10 faults, +104 suppressed). Setting
+    `PC_HS_BUFFER_SIZE` per draw too was not needed.
+
+  The freedreno half is the same change, written after the Turnip proof. A draw whose TCS writes
+  no outputs (Turnip computes a subdraw of 0 there) gets `0x4040` back, so it doesn't inherit an
+  earlier draw's smaller size.
 
 ## Dropped
 

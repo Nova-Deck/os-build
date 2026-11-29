@@ -1,0 +1,121 @@
+From: Rob Clark <robin.clark@oss.qualcomm.com>
+Date: Mon, 2 Nov 2026 09:19:57 -0800
+Subject: [PATCH] drm/msm/gem: A couple VM_BIND fixes
+
+The four patches of Rob Clark's "drm/msm/gem: A couple VM_BIND fixes" v3
+<20261102172001.508440-1-robin.clark@oss.qualcomm.com>, merged to mainline
+through drm-msm-fixes and drm-fixes-2026-11-28 (after v7.4-rc4), in
+upstream order, code as merged:
+
+ 4f0af27c3aef drm/msm/gem: Fix VM_BIND range check
+ b3b44f7508c7 drm/msm/gem: Disallow nr_bos for VM_BIND contexts
+ 31708945d364 drm/msm/gem: Decrement loop idx if handle lookup fails
+ b22f5d783ead drm/msm/gem: Clear nr_ops in lookup_ops() failure path
+
+Fix VM_BIND range check: use size_add() to guard against overflow.
+    Reported-by: Konrad Dybcio <konrad.dybcio@oss.qualcomm.com>
+    Fixes: 3a3bef68a6c1 ("drm/msm: Fix missing VM_BIND offset/range validation")
+    Reviewed-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+    Reviewed-by: Konrad Dybcio <konrad.dybcio@oss.qualcomm.com>
+
+Disallow nr_bos for VM_BIND contexts: if using VM_BIND, it is invalid to
+attach BOs to a GEM_SUBMIT ioctl. Only the VM_BIND ioctl should be used
+for binding objects.
+    Fixes: 2e6a8a1fe2b2 ("drm/msm: Add VM_BIND ioctl")
+    Reviewed-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+    Reviewed-by: Konrad Dybcio <konrad.dybcio@oss.qualcomm.com>
+
+Decrement loop idx if handle lookup fails: in the out_unlock unlock loop,
+we should skip the op which still has the gem handle instead of gem obj
+ptr.
+    Fixes: 2e6a8a1fe2b2 ("drm/msm: Add VM_BIND ioctl")
+    Reviewed-by: Konrad Dybcio <konrad.dybcio@oss.qualcomm.com>
+
+Clear nr_ops in lookup_ops() failure path: we've already dropped the
+references taken in the handle lookup loop, so we don't want to drop them
+again in msm_vma_job_free().
+    Fixes: 2e6a8a1fe2b2 ("drm/msm: Add VM_BIND ioctl")
+
+Signed-off-by: Rob Clark <robin.clark@oss.qualcomm.com>
+
+[novadeck: replaces Matthew Brost's "drm/msm: reject a submit_bo table on
+VM_BIND contexts", which made the same check as b3b44f7508c7 after the
+submitqueue lookup; mainline took the maintainer's version. The four
+commits are applied with git am onto 7.3.6 + kernel/patches 0001-0270 and
+squashed into one diff, no fuzz.]
+---
+diff --git a/drivers/gpu/drm/msm/msm_gem_submit.c b/drivers/gpu/drm/msm/msm_gem_submit.c
+index 5862db052..c03410c56 100644
+--- a/drivers/gpu/drm/msm/msm_gem_submit.c
++++ b/drivers/gpu/drm/msm/msm_gem_submit.c
+@@ -272,7 +272,7 @@ static int submit_lock_objects_vmbind(struct msm_gem_submit *submit)
+ 	struct drm_exec *exec = &submit->exec;
+ 	int ret = 0;
+ 
+-	drm_exec_init(&submit->exec, flags, submit->nr_bos);
++	drm_exec_init(&submit->exec, flags, 0);
+ 	submit->has_exec = true;
+ 
+ 	drm_exec_until_all_locked (&submit->exec) {
+@@ -589,6 +589,9 @@ int msm_ioctl_gem_submit(struct drm_device *dev, void *data,
+ 			return -EINVAL;
+ 	}
+ 
++	if (msm_context_is_vmbind(ctx) && args->nr_bos)
++		return UERR(EINVAL, dev, "invalid nr_bos, must be zero for VM_BIND contexts");
++
+ 	queue = msm_submitqueue_get(ctx, args->queueid);
+ 	if (!queue)
+ 		return -ENOENT;
+diff --git a/drivers/gpu/drm/msm/msm_gem_vma.c b/drivers/gpu/drm/msm/msm_gem_vma.c
+index 1badec3ca..c92ae0bfb 100644
+--- a/drivers/gpu/drm/msm/msm_gem_vma.c
++++ b/drivers/gpu/drm/msm/msm_gem_vma.c
+@@ -1012,10 +1012,10 @@ lookup_op(struct msm_vm_bind_job *job, const struct drm_msm_vm_bind_op *op)
+ 	if (invalid_alignment(op->iova))
+ 		ret = UERR(EINVAL, dev, "invalid address: %016llx\n", op->iova);
+ 
+-	if (invalid_alignment(op->obj_offset))
++	if (invalid_alignment(op->obj_offset) || (op->obj_offset > SIZE_MAX))
+ 		ret = UERR(EINVAL, dev, "invalid bo_offset: %016llx\n", op->obj_offset);
+ 
+-	if (invalid_alignment(op->range))
++	if (invalid_alignment(op->range) || (op->range > SIZE_MAX) || !op->range)
+ 		ret = UERR(EINVAL, dev, "invalid range: %016llx\n", op->range);
+ 
+ 	if (!drm_gpuvm_range_valid(job->vm, op->iova, op->range))
+@@ -1088,7 +1088,6 @@ vm_bind_job_lookup_ops(struct msm_vm_bind_job *job, struct drm_msm_vm_bind *args
+ 	}
+ 
+ 	if (ret) {
+-		job->nr_ops = 0;
+ 		goto out;
+ 	}
+ 
+@@ -1110,6 +1109,7 @@ vm_bind_job_lookup_ops(struct msm_vm_bind_job *job, struct drm_msm_vm_bind *args
+ 		obj = idr_find(&file->object_idr, op->handle);
+ 		if (!obj) {
+ 			ret = UERR(EINVAL, dev, "invalid handle %u at index %u\n", op->handle, i);
++			i--;
+ 			goto out_unlock;
+ 		}
+ 
+@@ -1118,7 +1118,7 @@ vm_bind_job_lookup_ops(struct msm_vm_bind_job *job, struct drm_msm_vm_bind *args
+ 		op->obj = obj;
+ 		cnt++;
+ 
+-		if ((op->range + op->obj_offset) > obj->size) {
++		if (size_add(op->range, op->obj_offset) > obj->size) {
+ 			ret = UERR(EINVAL, dev, "invalid range: %016llx + %016llx > %016zx\n",
+ 				   op->range, op->obj_offset, obj->size);
+ 			goto out_unlock;
+@@ -1142,6 +1142,9 @@ vm_bind_job_lookup_ops(struct msm_vm_bind_job *job, struct drm_msm_vm_bind *args
+ 		}
+ 	}
+ out:
++	if (ret)
++		job->nr_ops = 0;
++
+ 	return ret;
+ }
+ 

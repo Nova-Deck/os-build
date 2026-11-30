@@ -50,20 +50,24 @@
 # patches whole and parts of four more, rebuilt iris's instance lifetime and touched the wcd939x
 # port switches 0857 remaps. 0285 MUST STAY: stable has the commit that needs its clamp. Read the
 # 7.3.6 section below. HW GATE OWED.
-version:    7.3.6
-url:        https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.6.tar.xz
-sha256:     8183d475a76a0faffa92d6cd500af421f589dfd0300a0f1060bb875e11d45723
-git_tag:    v7.3.6
-git_commit: 1a0388846138eda9f6eb4258ff227a223afc2f52
+# RE-PINNED 2026-11-30 (7.3.7, 1004 commits, issue #165). Stable took two of ours: 1027 whole, and the
+# fix 0881 made, as Michael McAllister's 54e89fab723d. Both deleted. 0882 stays. WCN7850 RX
+# descriptor reads and the AMU errata on A715/A720 are the legs. Read the 7.3.7 section below.
+# HW GATE OWED.
+version:    7.3.7
+url:        https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.7.tar.xz
+sha256:     c4cbb90c12f90d59e49320b9ab0b5e7b7de0c15dd56ede5bc0c81ba16b30e59d
+git_tag:    v7.3.7
+git_commit: c75c928bb4af01748aa107d9fb254e7ac79c49a9
 
 # The sha256 above is the one kernel.org publishes in the SIGNED sha256sums.asc for v7.x, not a
-# hash of whatever the CDN happened to serve — re-checked 2026-11-17. The .asc itself verifies as
+# hash of whatever the CDN happened to serve — re-checked 2026-11-30. The .asc itself verifies as
 # a GOOD signature from "Kernel.org checksum autosigner <autosigner@kernel.org>", fingerprint
 # B886 8C80 BA62 A1FF FAF5 FDA9 632D 3A06 589D A6B1. That key carries no trust path here, so the
-# load-bearing check is CONTINUITY: the SAME signed file still lists 7.3.4 as
-# b11b6df8295e8e991ff040b71aaa4994a8b55caa23b6b092907f195b5840fd1f, 7.3.3 as
-# 79c66dde66cd96877fcde8f7d36aec946b1f423d2b97b5a7b1751b75c764f3d1 and 7.3.1 as
-# fa595aad93734f829c963c2a90ef7c3673224fd7fdae7b49406e397cde2de231, byte-for-byte the hashes this
+# load-bearing check is CONTINUITY: the SAME signed file still lists 7.3.6 as
+# 8183d475a76a0faffa92d6cd500af421f589dfd0300a0f1060bb875e11d45723, 7.3.5 as
+# 8f293f83d54f0b7b9be56863ebc5e4ea79d73e530b4ae55c572be97ef39f0990 and 7.3.4 as
+# b11b6df8295e8e991ff040b71aaa4994a8b55caa23b6b092907f195b5840fd1f, byte-for-byte the hashes this
 # pin carried and shipped before — so the file describing the version above is the same file that
 # described the releases we already trusted. Roll this list forward on each bump rather than
 # growing it; three back is enough to be a chain. (Note: keys.openpgp.org serves this key STRIPPED
@@ -81,6 +85,80 @@ git_commit: 1a0388846138eda9f6eb4258ff227a223afc2f52
 # Treat 'in-series point release' as a prediction about EFFORT, never about RISK.
 # Re-run every gate, every time — and note that neither of those two findings came from an
 # offline gate. Both came from hardware.
+#
+# ============ 7.3.7 — PINNED 2026-11-30, HW GATE OWED (issue #165) ============
+#
+# 7.3.6 -> 7.3.7: 1004 commits, 868 files (no incremental patch on the CDN yet; the file list is a
+# diff of the two pristine trees). Zero drm/msm, qcom clk/interconnect/iommu/phy/pinctrl/remoteproc,
+# iris, UFS or SM8250/SM8550/SM8650/SM8750 dts; soundwire only in the x86 DMI quirk table.
+#
+# LANDED, dropped:
+#   - 1027 whole (a57916bfd34f, upstream body byte-identical): every hunk reverses at --fuzz=0.
+#   - 0881, as Michael McAllister's "ASoC: qcom: q6asm: Reset PCM positions when preparing a stream"
+#     (54e89fab723d, 7.3.7 3cb7a7cc7afd). Not our patch, the same fix: queue_ptr = 0 in prepare,
+#     hw_ptr = 0 where the ring is mapped again, plus dsp_buf = 0. 0881 still APPLIED at --fuzz=0
+#     (different lines, same functions), so the apply gate could not see it; reading upstream's
+#     change to our files did. Kept, the tree would reset queue_ptr twice.
+# 0882 STAYS: stable still has 222d04cf55bc, the exact position that 0882 reverts. 0882 needs no
+# change without 0881 (its hunk is q6asm_dai_pointer(), nowhere near prepare).
+#
+# HOW IT WAS DONE: upstream's file list intersected with the 325 files our patches touch: 13 files,
+# 23 (patch, file) pairs. Each pair REVERSE-applied to a pristine 7.3.7 at --fuzz=0: only 1027
+# reverses. The edited set, 255 patches, applied to a pristine 7.3.7 in lexical order at --fuzz=0:
+# zero fuzz, zero rejects; check-order.py clean.
+#
+# READ, beside our hunks:
+#   - q6asm (above). lpass-rx-macro: the mclk-enable error path drops a PM reference instead of an
+#     mclk it never took; 0856's hunks are elsewhere.
+#   - ath12k: the WCN7850 HAL now reads the MSDU fields (decap, rate, bw, nss, checksum, decrypt, err
+#     bitmap) from the LAST MSDU's descriptor, on every RX packet. device_id comes from the WSI index;
+#     a single-chip group has index 0, as before. The sta-state error paths free the link sta.
+#   - pwrseq-qcom-wcn: WCN7850 power-up delay 50 -> 100 ms (BT first, the first HCI command was lost).
+#   - hci_qca: the ibs debugfs dir is removed on close (a UAF). 1006/1007 untouched.
+#   - pci-quirks: the xHCI handoff always asserts OS-owned. The forced TI/Renesas 0x0014 branch is
+#     unchanged; 1030's hunk (the CNR wait) is further down and untouched.
+#   - ucsi: connector is set before notifications are enabled; 1042 untouched.
+#   - Input: a memless ff device is destroyed at unregister, not only at free (every rumble driver).
+#   - arm64: Cortex-A715/A720 AMU core-counter erratum (2738461, new, default y) and the CNT_CYCLES
+#     erratum extended to A720. The A715 cores (SM8550) and A720 cores (SM8650) now read AMU counters as
+#     0, so frequency invariance on those policies falls back to cpufreq. SM8250 has no AMU.
+#   - also: dwc3 gadget End Transfer fixes, btrfs (zoned, zstd workspace leak, scrub), mac80211 MLO
+#     and TTLM UAFs, fsa4480 and visionox-r66451 (neither on our boards).
+# CONFIG: all 801 symbols named in the fragments exist (803 matches less two comment tokens). BUILD:
+# green in the container, Image (`Linux version 7.3.7`) + 24 dtbs + modules (7.3.7); trims confirmed
+# (42 + 268 + 74); no unshipped-qcom note. All 798 directives (401 values + 397 `is not set`)
+# asserted against the final .config: zero mismatches. The final .config differs from 7.3.6's only
+# by the header and the two AMU errata symbols (ARM64_ERRATUM_2738461, ..._BROKEN_AMU_CORECNT).
+#
+# WHAT ONLY HARDWARE CAN SETTLE:
+#   - Wi-Fi association and a transfer each way on WCN7850 (the HAL change); QCA6390 as control.
+#     WCN7860 (Odin 3, FIT Elite) too: its own HAL, hal_qcc2072.c, takes the same ldesc change.
+#     Its power-up delay stays 50 ms, so its Bluetooth is not a leg.
+#   - A Bluetooth pad on WCN7850, cold boot (the power-up delay).
+#   - SM8250 speakers through an underrun and its recovery (54e89fab723d in place of 0881, with 0882).
+#   - The gamepad behind the Renesas PCIe-USB bridge (the xHCI handoff).
+#   Everything owed from the 7.3.6 gate below stays owed.
+#
+# HW, POCKET FIT (WCN7850, covers ACE + S2 + Odin 2), 2026-11-30, dev card 20261130T202504Z:
+#   - Wi-Fi PASSED: 5 GHz 80 MHz EHT-MCS 8-9 NSS 2, -47 dBm. 400 MB over ssh (aes128-gcm, so a
+#     floor), two rounds: device RX 402/464, TX 314/307 Mbit/s (7.3.5: 318/267). ~840 MB each way,
+#     0 errors, 0 drops, 0 ath12k/mac80211 warnings.
+#   - Bluetooth PASSED: this boot powered the chip BT-first (hci0 at 4.51 s, ath12k at 4.55 s) and the
+#     first HCI command answered, no -110. An Xbox Wireless Controller (BLE, 045e:0b20) paired, bonded
+#     and connected through bluetoothctl, input12 via hid-microsoft, buttons confirmed by the operator.
+#     Steam's Bluetooth page never listed it, though bluez had it: Steam starts discovery the instant
+#     it powers the adapter, gets NotReady while the QCA firmware loads (~1.7 s, on every power-on),
+#     and does not retry. Even with a clean discovery start the device stayed hidden. Userspace, not
+#     this kernel; never compared against 7.3.6.
+#   - No WARNING/BUG, no failed units; err lines are the known FIT set. Taint S = SM8650's per-cluster
+#     ID_AA64MMFR1_EL1 difference. New to our notes, attribution open (no 7.3.6 boot on this card):
+#     `dwc3-qcom ... port-1 HS-PHY not in L2` x2, and one `3d6a000.gmu: delay in fenced register
+#     write (0x807)` at 2309 s (zero drm/msm commits in 7.3.7).
+#   - Built-in pad PASSED: the Renesas bridge is uPD720201 1912:0014, the FORCED-handoff branch
+#     pci-quirks left alone, so the always-OS-owned change does not run on it (no handoff warning).
+#     045e:028e + 1c4f:0002 enumerate, InputPlumber's Elite 2 target is up, and the operator drove
+#     Steam's settings with it.
+#   Still owed: WCN7860 Wi-Fi (Odin 3 or FIT Elite), SM8250 speakers through an underrun.
 #
 # ============ 7.3.6 — PINNED 2026-11-24, HW GATE OWED (issue #158) ============
 #

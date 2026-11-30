@@ -215,6 +215,17 @@ export vk_xwayland_wait_ready=false            # don't block on buffers idling b
 # LD_PRELOAD: the wrapper sets each line of this file with overwrite, and LD_PRELOAD already
 # carries Steam's overlay. pressure-vessel carries LD_AUDIT into the runtime container. To turn it
 # off: `LD_AUDIT=` in ~/.config/steam/env/gfx.txt, which the wrapper applies after this file.
+#
+# FEX_ENV: the Steam overlay inside native x86 Linux games. Valve's FEX compat tool (app 3127680)
+# deletes LD_PRELOAD before it starts FEX, so such a game never loads gameoverlayrenderer.so. Steam's
+# Remote Play host waits for the overlay to report the game's window ("Streamed game has created a
+# window") before it starts capture, so without it a stream of the game has sound and a black
+# picture; a Big Picture stream, which has no game window to wait for, is unaffected. FEX_ENV adds a
+# variable to the EMULATED environment only (FEX's Env option, applied by its Linux loader; the
+# ARM64EC FEX inside Proton ignores it), and the tool does not touch it. The two x86 entries are the
+# ones Steam puts first in its own LD_PRELOAD. Windows games under our arm64 Proton keep Steam's
+# LD_PRELOAD and need nothing. This applies even to a game whose overlay is turned off in Steam.
+# To turn it off: `FEX_ENV=` in ~/.config/steam/env/gfx.txt.
 gpu_device_id() {
   for f in /proc/device-tree/soc@0/gpu@*/compatible /proc/device-tree/soc/gpu@*/compatible; do
     [ -r "$f" ] || continue
@@ -238,6 +249,7 @@ if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
   {
     echo NOVADECK_GAME_LOWPRIO=1
     echo LD_AUDIT=/usr/lib/libnovadeck_mountmgr_match.so
+    echo "FEX_ENV=LD_PRELOAD=${STEAM}/ubuntu12_64/gameoverlayrenderer.so:${STEAM}/ubuntu12_32/gameoverlayrenderer.so"
     case "${NOVADECK_SOC_CLASS:-}" in
       SM8550|SM8650) echo TU_AUTOTUNE_FLAGS=preempt_optimize ;;
     esac

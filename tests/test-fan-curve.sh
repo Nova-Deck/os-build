@@ -303,6 +303,19 @@ missing = sorted(g for g in named
                  and f"CONFIG_CPU_FREQ_DEFAULT_GOV_{g.upper()}=y" not in kconfig)
 check("every governor the profiles name is built =y", missing, [])
 
+# ------------------------------------------------------------ fan telemetry on the bus ---
+# fan_tick runs every 3 s; it announces only what changed since the last announcement, so an idle
+# fan at a flat temperature puts nothing on the system bus.
+o = pd.NovadeckPower.__new__(pd.NovadeckPower)
+o.fan_announced = {}
+first = {"FanPwm": 51, "FanRpm": 0, "Temperature": 41}
+check("first tick announces every value", o.fan_telemetry_changed(first), first)
+check("an unchanged tick announces nothing", o.fan_telemetry_changed(dict(first)), {})
+check("only the changed value is announced",
+      o.fan_telemetry_changed({"FanPwm": 51, "FanRpm": 0, "Temperature": 43}), {"Temperature": 43})
+check("  ...and that becomes the new baseline",
+      o.fan_telemetry_changed({"FanPwm": 51, "FanRpm": 0, "Temperature": 43}), {})
+
 for status, name in results:
     print(f"{status} {name}")
 sys.exit(1 if any(s.startswith("FAIL") for s, _ in results) else 0)

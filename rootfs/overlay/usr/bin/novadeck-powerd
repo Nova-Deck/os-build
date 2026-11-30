@@ -92,6 +92,7 @@ SCX_UNIT = "scx.service"
 SCX_BINARY = Path("/usr/bin/scx_lavd")
 SCX_SYSFS = Path("/sys/kernel/sched_ext")
 SCX_TIMEOUT = 15
+SYSTEMD_CALL_TIMEOUT_MS = 5000
 
 # The per-game `autoHdr` tweak drives gamescope's auto_hdr ConVar over gamescopectl. The session
 # runs as deck, so the control socket is under /run/user/<uid>; the shared resolver finds the live
@@ -532,6 +533,9 @@ class NovadeckPower:
         self.auto_hdr_failing = False
         self.smoothed_temp = 0.0
         self.last_pwm = 0
+        # Last fan values announced in a PropertiesChanged, so a tick that changed nothing says
+        # nothing. Readers (novadeck-monitor, novadeck-control) poll GetAll; the signal is a hint.
+        self.fan_announced = {}
         self.suspended = False
         self.suspend_fan_active = False
         self.suspend_save = {}
@@ -812,10 +816,34 @@ class NovadeckPower:
         )
 
     def scx_unit_active(self):
+        """True when systemd has scx.service loaded AND active, asked without loading it.
+
+        perf_tick asks every 3 s, so this must not be `systemctl is-active`: that LOADS a unit that
+        is not loaded, and an inactive scx.service is not, so every tick made systemd load it,
+        hook it to its default dependencies, then garbage-collect it again. Each round trip
+        re-announces basic.target, sysinit.target, shutdown.target, system.slice and
+        systemd-journald.socket on the system bus: 14 PropertiesChanged per tick, ~280 a minute
+        (measured on the Pocket FIT), all identical, which every PropertiesChanged listener on the
+        bus is woken for. GetUnit only looks: an unloaded unit is NoSuchUnit, which means inactive.
+        """
         try:
-            return self.systemctl("is-active", SCX_UNIT, timeout=5).stdout.strip() == "active"
-        except (OSError, subprocess.SubprocessError) as exc:
-            print(f"novadeck-powerd: {SCX_UNIT} is-active failed: {exc}", file=sys.stderr)
+            bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+            reply = bus.call_sync(
+                "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+                "org.freedesktop.systemd1.Manager", "GetUnit",
+                GLib.Variant("(s)", (SCX_UNIT,)), GLib.VariantType("(o)"),
+                Gio.DBusCallFlags.NONE, SYSTEMD_CALL_TIMEOUT_MS, None)
+            unit_path = reply.get_child_value(0).get_string()
+            reply = bus.call_sync(
+                "org.freedesktop.systemd1", unit_path,
+                "org.freedesktop.DBus.Properties", "Get",
+                GLib.Variant("(ss)", ("org.freedesktop.systemd1.Unit", "ActiveState")),
+                GLib.VariantType("(v)"), Gio.DBusCallFlags.NONE, SYSTEMD_CALL_TIMEOUT_MS, None)
+            return reply.get_child_value(0).get_variant().get_string() == "active"
+        except GLib.Error as exc:
+            if Gio.DBusError.get_remote_error(exc) == "org.freedesktop.systemd1.NoSuchUnit":
+                return False
+            print(f"novadeck-powerd: {SCX_UNIT} state query failed: {exc.message}", file=sys.stderr)
             return False
 
     def reset_scx_failure(self):
@@ -1279,19 +1307,27 @@ class NovadeckPower:
 
             write_text(self.fan_pwm, self.last_pwm)
             if self.connection:
-                self.emit_properties(
-                    {
-                        "FanPwm": GLib.Variant("u", self.last_pwm),
-                        "FanRpm": GLib.Variant("u", self.fan_rpm_value()),
-                        "Temperature": GLib.Variant("u", temp),
-                    }
-                )
+                changed = self.fan_telemetry_changed(
+                    {"FanPwm": self.last_pwm, "FanRpm": self.fan_rpm_value(), "Temperature": temp})
+                if changed:
+                    self.emit_properties({k: GLib.Variant("u", v) for k, v in changed.items()})
             sd_notify("WATCHDOG=1")
         except Exception as exc:
             print(f"novadeck-powerd: fan tick failed: {exc}", file=sys.stderr)
             self.fan_safe()
             sd_notify("WATCHDOG=1")
         return True
+
+    def fan_telemetry_changed(self, values):
+        """The subset of `values` that differs from what was last announced, recorded as announced.
+
+        fan_tick runs every 3 s, and announcing all three values unconditionally put a
+        PropertiesChanged on the system bus every tick even with the fan idle and the temperature
+        flat, waking every listener that matches PropertiesChanged broadly for nothing.
+        """
+        changed = {k: v for k, v in values.items() if self.fan_announced.get(k) != v}
+        self.fan_announced.update(changed)
+        return changed
 
     def perf_tick(self):
         # Suspended = session frozen (cgroup-freeze) and CPUs mostly offline;

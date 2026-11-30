@@ -180,6 +180,57 @@ o.apply_scheduler_tweak({"scheduler": "bogus"})
 check("unknown scheduler name is ignored", o.calls, [])
 check("  ...and sets no override", o.scheduler_override, None)
 
+# ------------------------------------------------- scx_unit_active (asks without loading) ---
+# perf_tick asks every 3 s. `systemctl is-active` LOADS an unloaded unit, and an inactive
+# scx.service is unloaded, so the old probe made systemd load + garbage-collect it every tick:
+# 14 identical PropertiesChanged on its default dependencies per tick, ~280 a minute on the system
+# bus. The probe must only ever LOOK: GetUnit, then read ActiveState, never LoadUnit.
+import types
+import gi
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib
+
+
+class FakeBus:
+    def __init__(self, loaded, state="inactive", fail=None):
+        self.loaded, self.state, self.fail, self.calls = loaded, state, fail, []
+
+    def call_sync(self, name, path, iface, method, params, reply_type, flags, timeout, cancellable):
+        self.calls.append(method)
+        if self.fail:
+            raise Gio.DBusError.new_for_dbus_error(self.fail, "boom")
+        if method == "GetUnit":
+            if not self.loaded:
+                raise Gio.DBusError.new_for_dbus_error(
+                    "org.freedesktop.systemd1.NoSuchUnit", "Unit scx.service not loaded.")
+            return GLib.Variant("(o)", ("/org/freedesktop/systemd1/unit/scx_2eservice",))
+        if method == "Get":
+            return GLib.Variant("(v)", (GLib.Variant("s", self.state),))
+        raise AssertionError(f"unexpected systemd call {method}")
+
+
+def probe(bus):
+    pd.GLib = GLib
+    pd.Gio = types.SimpleNamespace(
+        bus_get_sync=lambda *a: bus, BusType=Gio.BusType,
+        DBusCallFlags=Gio.DBusCallFlags, DBusError=Gio.DBusError)
+    obj = pd.NovadeckPower.__new__(pd.NovadeckPower)
+    return obj.scx_unit_active()
+
+
+b = FakeBus(loaded=False)
+check("unloaded unit reads inactive", probe(b), False)
+check("  ...asked with GetUnit only, nothing loaded", b.calls, ["GetUnit"])
+b = FakeBus(loaded=True, state="active")
+check("loaded active unit reads active", probe(b), True)
+check("  ...GetUnit then ActiveState", b.calls, ["GetUnit", "Get"])
+b = FakeBus(loaded=True, state="inactive")
+check("loaded inactive unit reads inactive", probe(b), False)
+b = FakeBus(loaded=True, state="activating")
+check("activating is not active (same as is-active)", probe(b), False)
+b = FakeBus(loaded=True, fail="org.freedesktop.DBus.Error.NoReply")
+check("a failed query reads inactive, never raises", probe(b), False)
+
 # ----------------------------------------------------------------------------------- report ---
 failed = [n for s, n in results if s != "PASS"]
 for status, name in results:

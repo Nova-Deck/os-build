@@ -208,6 +208,13 @@ export vk_xwayland_wait_ready=false            # don't block on buffers idling b
 # reports the kernel's chip id, which comes from the GPU node's compatible string, either hex
 # ("qcom,adreno-43050a01") or the older core/major/minor.patch form ("qcom,adreno-650.2" ->
 # 0x06050002). No Adreno node, no limit lines: the layer then stays off.
+#
+# LD_AUDIT: packages/novadeck-mountmgr-match, which restricts Wine's mount manager to property
+# changes from UDisks2. Without it, every PropertiesChanged on the system bus, from anyone, makes
+# mountmgr ask udisksd for its whole object tree again, for as long as a game runs. LD_AUDIT, never
+# LD_PRELOAD: the wrapper sets each line of this file with overwrite, and LD_PRELOAD already
+# carries Steam's overlay. pressure-vessel carries LD_AUDIT into the runtime container. To turn it
+# off: `LD_AUDIT=` in ~/.config/steam/env/gfx.txt, which the wrapper applies after this file.
 gpu_device_id() {
   for f in /proc/device-tree/soc@0/gpu@*/compatible /proc/device-tree/soc/gpu@*/compatible; do
     [ -r "$f" ] || continue
@@ -230,6 +237,7 @@ if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
   mkdir -p "${XDG_RUNTIME_DIR}/steam/env"
   {
     echo NOVADECK_GAME_LOWPRIO=1
+    echo LD_AUDIT=/usr/lib/libnovadeck_mountmgr_match.so
     case "${NOVADECK_SOC_CLASS:-}" in
       SM8550|SM8650) echo TU_AUTOTUNE_FLAGS=preempt_optimize ;;
     esac

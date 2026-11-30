@@ -1,0 +1,147 @@
+Subject: [PATCH] add the mountmgr match-rule audit module
+
+The audit module source, carried as a new file: this package has no upstream
+tarball, so the overlay build applies this patch into an empty source directory.
+---
+diff --git a/mountmgr_match.c b/mountmgr_match.c
+new file mode 100644
+index 0000000..0d5c4ed
+--- /dev/null
++++ b/mountmgr_match.c
+@@ -0,0 +1,136 @@
++/* SPDX-License-Identifier: GPL-2.0-only
++ *
++ * An rtld audit module that narrows one D-Bus match rule in Wine's mount manager.
++ *
++ * mountmgr.so subscribes to PropertiesChanged with the rule
++ *     type='signal',interface='org.freedesktop.DBus.Properties'
++ * which names no sender, and its filter answers EVERY PropertiesChanged it receives by calling
++ * udisks2's GetManagedObjects again (dlls/mountmgr.sys/dbus.c, udisks_filter). So any property
++ * change from anyone on the system bus (systemd, NetworkManager, UPower, our own daemons) costs
++ * udisksd a full serialisation of every block device it exports, about 130 of them on a handheld
++ * whose UFS carries the Android partition table. Restricting the rule to UDisks2's own objects,
++ * as mountmgr's InterfacesAdded rule already is, leaves mountmgr everything it acts on.
++ *
++ * WHY AN AUDIT MODULE. The Protons we run are upstream binaries, so mountmgr cannot be patched.
++ * It never links libdbus either: load_dbus_functions() dlopen()s libdbus-1.so.3 and resolves each
++ * function with dlsym(handle, ...), which an LD_PRELOAD cannot interpose. What it does link is
++ * dlsym itself, through its PLT. An audit module sees that binding (la_symbind64), so it hands
++ * mountmgr.so, and only mountmgr.so, a dlsym that returns wrappers for dbus_bus_add_match and
++ * dbus_bus_remove_match. The wrappers swap in the narrow rule when, and only when, they are given
++ * exactly the wide one; any other rule passes through untouched, so a Wine that fixes the rule
++ * itself makes this a no-op.
++ *
++ * Loaded through LD_AUDIT, which usr/bin/novadeck-steam writes into Steam's games-only
++ * environment ($XDG_RUNTIME_DIR/steam/env/gfx.txt). LD_AUDIT and not LD_PRELOAD because
++ * steam-launch-wrapper sets every variable in that file with overwrite, and Steam's overlay
++ * already occupies LD_PRELOAD. pressure-vessel carries LD_AUDIT into the Steam Linux Runtime
++ * container (--ld-audits). The binding mountmgr makes is BIND_NOW (Wine dlopens unix libs with
++ * RTLD_NOW), which glibc reports to la_symbind only from 2.35 on and only to modules that
++ * accept LAV_CURRENT 2 or later; SLR4 ships 2.41. An x86 process under FEX cannot load this
++ * aarch64 module, and its ld.so says so and carries on. */
++#define _GNU_SOURCE
++#include <link.h>
++#include <stdint.h>
++#include <string.h>
++#include <unistd.h>
++
++#define EXPORT __attribute__((visibility("default")))
++
++#define WIDE_RULE "type='signal',interface='org.freedesktop.DBus.Properties'"
++#define NARROW_RULE WIDE_RULE ",sender='org.freedesktop.UDisks2',path_namespace='/org/freedesktop/UDisks2'"
++#define MOUNTMGR "/mountmgr.so"
++
++typedef void *(*dlsym_fn)(void *handle, const char *name);
++/* dbus_bus_add_match / dbus_bus_remove_match: (DBusConnection *, const char *rule, DBusError *) */
++typedef void (*match_fn)(void *connection, const char *rule, void *error);
++
++static dlsym_fn real_dlsym;
++static match_fn real_add_match;
++static match_fn real_remove_match;
++static int announced;
++/* rtld's per-object cookie for mountmgr.so, set in la_objopen. la_symbind64 compares the referring
++ * object's cookie against it, and redirects nothing that does not come from mountmgr.so. */
++static uintptr_t *mountmgr_cookie;
++
++static const char *narrow(const char *rule)
++{
++  static const char note[] = "novadeck: mountmgr's PropertiesChanged match narrowed to UDisks2\n";
++
++  if (!rule || strcmp(rule, WIDE_RULE) != 0)
++    return rule;
++  if (!announced) {
++    announced = 1;
++    (void)!write(STDERR_FILENO, note, sizeof(note) - 1);
++  }
++  return NARROW_RULE;
++}
++
++static void add_match(void *connection, const char *rule, void *error)
++{
++  real_add_match(connection, narrow(rule), error);
++}
++
++static void remove_match(void *connection, const char *rule, void *error)
++{
++  real_remove_match(connection, narrow(rule), error);
++}
++
++/* mountmgr's only dlsym calls name a dlopen handle, never RTLD_NEXT or RTLD_DEFAULT, so it does
++ * not matter that glibc sees this function, not mountmgr, as the caller. */
++static void *mountmgr_dlsym(void *handle, const char *name)
++{
++  void *sym = real_dlsym(handle, name);
++
++  if (!sym || !name)
++    return sym;
++  if (strcmp(name, "dbus_bus_add_match") == 0) {
++    real_add_match = (match_fn)sym;
++    return (void *)add_match;
++  }
++  if (strcmp(name, "dbus_bus_remove_match") == 0) {
++    real_remove_match = (match_fn)sym;
++    return (void *)remove_match;
++  }
++  return sym;
++}
++
++EXPORT unsigned int la_version(unsigned int version)
++{
++  return version < LAV_CURRENT ? version : LAV_CURRENT;
++}
++
++/* Bindings are reported only FROM objects flagged BINDFROM TO objects flagged BINDTO. Every
++ * object may be a target; only mountmgr.so is a source, so no other library's bindings reach us. */
++EXPORT unsigned int la_objopen(struct link_map *map, Lmid_t lmid, uintptr_t *cookie)
++{
++  size_t len;
++
++  if (lmid != LM_ID_BASE || !map->l_name)
++    return 0;
++  len = strlen(map->l_name);
++  if (len >= sizeof(MOUNTMGR) - 1 && strcmp(map->l_name + len - (sizeof(MOUNTMGR) - 1), MOUNTMGR) == 0) {
++    mountmgr_cookie = cookie;
++    return LA_FLG_BINDFROM | LA_FLG_BINDTO;
++  }
++  return LA_FLG_BINDTO;
++}
++
++/* NOT only PLT bindings from mountmgr.so arrive here. glibc also reports every dlsym()/dlvsym()
++ * lookup whose RESULT is flagged BINDTO, from any caller, and every object is. So the name alone
++ * proves nothing: Steam's overlay resolves its "real" dlsym with dlvsym(RTLD_NEXT, "dlsym"), and
++ * handing it mountmgr_dlsym made every RTLD_DEFAULT lookup through the overlay run from this
++ * module's namespace and come back NULL. Wine's ntdll finds wine_main_preload_info that way; with
++ * NULL it re-reserved over its preloader's areas and died mapping its shared user data
++ * (c0000018). Only a binding whose referring object is mountmgr.so is redirected. */
++EXPORT uintptr_t la_symbind64(Elf64_Sym *sym, unsigned int ndx, uintptr_t *refcook,
++                              uintptr_t *defcook, unsigned int *flags, const char *symname)
++{
++  (void)ndx;
++  (void)defcook;
++  (void)flags;
++  if (mountmgr_cookie && refcook == mountmgr_cookie && strcmp(symname, "dlsym") == 0) {
++    real_dlsym = (dlsym_fn)sym->st_value;
++    return (uintptr_t)mountmgr_dlsym;
++  }
++  return sym->st_value;
++}

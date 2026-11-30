@@ -35,7 +35,7 @@ are invoked directly there rather than through `make test-disk` — a failure na
   `test-suspend.sh`, `test-gamescope-display.sh`, `test-session.sh`, `test-android-guestos.sh`, `test-android-shared.sh`,
   `test-android-titles.sh`.
 - **Graphics and emulation** — `test-graphics-provider.sh`, `test-video-decode.sh`,
-  `test-proton-dxvk.sh`, `test-proton-nice.sh`.
+  `test-proton-dxvk.sh`, `test-proton-nice.sh`, `test-mountmgr-match.sh`.
 - **Publishing** — `test-publish-bundle.sh`, `test-publish-card.sh`, `test-verify-signing.sh`.
 - **Overlay builder** — `test-overlay-pkgbuild.sh` (the PKGBUILD edit, and makepkg's integrity
   flags), `test-mesa-source.sh`.

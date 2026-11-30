@@ -1,0 +1,52 @@
+# novadeck-mountmgr-match — Wine's mount manager hears property changes from UDisks2 only.
+#
+# WHY. mountmgr.so (every Proton we run carries the same one) subscribes to PropertiesChanged with
+# a match rule that names no sender, and answers every such signal by calling udisks2's
+# GetManagedObjects again. On these handhelds udisks exports ~130 block devices (the UFS carries
+# the Android partition table), so each stray signal from systemd, NetworkManager, UPower or our
+# own daemons costs udisksd a full serialisation for as long as a game runs.
+#
+# HOW. An rtld audit module (LD_AUDIT) that intercepts mountmgr.so's binding of dlsym, and through
+# it the dbus_bus_add_match/remove_match that mountmgr resolves from a dlopen()ed libdbus. The one
+# wide rule is swapped for the same rule restricted to sender org.freedesktop.UDisks2 and path
+# namespace /org/freedesktop/UDisks2. Any other rule passes through, so it retires itself the day
+# Wine narrows the rule. The patch header and the source explain why it cannot be an LD_PRELOAD.
+#
+# SCOPE. usr/bin/novadeck-steam writes LD_AUDIT into Steam's games-only environment
+# ($XDG_RUNTIME_DIR/steam/env/gfx.txt); pressure-vessel carries it into the runtime container.
+# aarch64 only: an x86 process under FEX cannot load it and its ld.so skips it with a warning.
+pkgname=novadeck-mountmgr-match
+pkgver=1.0
+pkgrel=1
+pkgdesc="Audit module: Wine's mount manager hears property changes from UDisks2 only"
+arch=('aarch64')
+license=('GPL-2.0-only')
+depends=('glibc')
+source=()
+
+prepare() {
+  # Empty on purpose: build-overlay.sh applies patches/0001 right after this cd, and that patch
+  # is the source.
+  mkdir -p "${pkgname}"
+  cd "${pkgname}"
+}
+
+build() {
+  cd "${pkgname}"
+  cc ${CFLAGS} ${LDFLAGS} -shared -fPIC -fvisibility=hidden \
+    -o libnovadeck_mountmgr_match.so mountmgr_match.c
+  # The module is loaded inside the Steam Linux Runtime container, whose glibc (2.41 in SLR4) is
+  # older than the one it is built against. Refuse to ship a module that names a newer symbol.
+  local newest
+  newest=$(readelf --dyn-syms -W libnovadeck_mountmgr_match.so \
+    | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -n1)
+  if [ -n "$newest" ] && [ "$(printf '%s\n' "$newest" 2.41 | sort -V | tail -n1)" != 2.41 ]; then
+    echo "ERROR: libnovadeck_mountmgr_match.so needs GLIBC_$newest, newer than SLR4's 2.41" >&2
+    return 1
+  fi
+}
+
+package() {
+  cd "${pkgname}"
+  install -Dm755 libnovadeck_mountmgr_match.so -t "${pkgdir}/usr/lib"
+}

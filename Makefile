@@ -492,7 +492,7 @@ verify-card: $(SDCARD) | $(BUILD_STAMP) ## Verify the built A/B card image (in c
 verify-lock: ## Check both locks' novadeck rows against packages/ (host, seconds, no build)
 	bash packages/verify-lock-rows.sh
 
-test: verify-lock ## Run the offline bootctl/post-install/boot-disk/pairingd/power-led/vpower/suspend/gamescope-display/session/stage-2/partition-table/unit/coredump/perf/cpu-affinity/fan-curve/power-gpu/decky/update/select-branch/publish/install/mkroot/verify-lock/snapshot-drift/steamos-manager/storage/graphics-provider/android-guestos/android-shared/mesa-source/overlay-pkgbuild/video-decode/proton-dxvk/proton-nice/store-cli/store-install/store-shortcuts/store-launch/store-dos-targets/store-dos-swap/store-compat-map/store-requests/store-library/store-artwork/store-gamepage/store-native-page/sunshine/streaming/sysctl/guard suites (host, no build needed)
+test: verify-lock ## Run the offline bootctl/post-install/boot-disk/pairingd/power-led/vpower/suspend/gamescope-display/session/stage-2/partition-table/unit/coredump/perf/cpu-affinity/fan-curve/power-gpu/decky/update/select-branch/publish/install/mkroot/verify-lock/snapshot-drift/steamos-manager/storage/graphics-provider/mountmgr-match/android-guestos/android-shared/mesa-source/overlay-pkgbuild/video-decode/proton-dxvk/proton-nice/store-cli/store-install/store-shortcuts/store-launch/store-dos-targets/store-dos-swap/store-compat-map/store-requests/store-library/store-artwork/store-gamepage/store-native-page/sunshine/streaming/sysctl/guard suites (host, no build needed)
 	bash $(TESTS_DIR)/test-bootctl.sh
 	bash $(TESTS_DIR)/test-post-install.sh
 	bash $(TESTS_DIR)/test-boot-disk.sh
@@ -532,6 +532,7 @@ test: verify-lock ## Run the offline bootctl/post-install/boot-disk/pairingd/pow
 	bash $(TESTS_DIR)/test-snapshot-drift.sh
 	bash $(TESTS_DIR)/test-mkimage.sh
 	bash $(TESTS_DIR)/test-graphics-provider.sh
+	bash $(TESTS_DIR)/test-mountmgr-match.sh
 	bash $(TESTS_DIR)/test-android-guestos.sh
 	bash $(TESTS_DIR)/test-android-shared.sh
 	bash $(TESTS_DIR)/test-android-titles.sh

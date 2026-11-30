@@ -1,0 +1,11 @@
+# novadeck-mountmgr-match — an rtld audit module that restricts Wine's mount manager to property
+# changes from UDisks2. The source is ours to carry (no upstream tarball): patches/0001 adds it as
+# a new file into the empty directory the PKGBUILD's prepare() makes, which is how a repo-owned
+# source rides this pipeline and gets hashed by packages/inputhash.sh like any other patch.
+#
+# Loaded into every game through LD_AUDIT, which usr/bin/novadeck-steam writes into Steam's
+# games-only environment file. See the PKGBUILD and the patch for the mechanism.
+name: novadeck-mountmgr-match
+pkgbuild_local: PKGBUILD
+pkgrel_suffix: 1
+patches: 0001-add-the-mountmgr-match-audit-module.patch

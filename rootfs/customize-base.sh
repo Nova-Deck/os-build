@@ -330,7 +330,11 @@ BOOTSTRAP_PKGS=(base)
 #
 # moonlight-qt: the Moonlight client (overlay-built, packages/moonlight-qt/). Its hardware decode needs
 # LIBVA_DRIVER_NAME=qcom, which its launcher sets (a Steam tile's launch options), not the image.
-PKGS=(wpa_supplicant wireless-regdb openssh vulkan-icd-loader vulkan-freedreno vulkan-mesa-layers vulkan-tools novadeck-gpu-priority mesa gamescope seatd sddm mangohud lsfg-vk fex-emu bluez bluez-utils networkmanager alsa-ucm-conf pipewire wireplumber pipewire-pulse pipewire-alsa rtkit unzip openal gtk2 ffmpeg e2fsprogs xorg-xwayland lsof noto-fonts noto-fonts-cjk noto-fonts-emoji python python-gobject legendary gogdl boxtron scx-scheds rauc btrfs-progs rsync earlyoom zram-generator udisks2 f3 upower libinput-tools podman crun passt fuse-overlayfs which inotify-tools jq qcom-va-driver sunshine moonlight-qt)
+#
+# novadeck-mountmgr-match: an LD_AUDIT module (overlay-built, packages/novadeck-mountmgr-match/) that
+# restricts Wine's mount manager to property changes from UDisks2. Inert until novadeck-steam names
+# it in the games-only environment; nothing outside a game's process tree loads it.
+PKGS=(wpa_supplicant wireless-regdb openssh vulkan-icd-loader vulkan-freedreno vulkan-mesa-layers vulkan-tools novadeck-gpu-priority novadeck-mountmgr-match mesa gamescope seatd sddm mangohud lsfg-vk fex-emu bluez bluez-utils networkmanager alsa-ucm-conf pipewire wireplumber pipewire-pulse pipewire-alsa rtkit unzip openal gtk2 ffmpeg e2fsprogs xorg-xwayland lsof noto-fonts noto-fonts-cjk noto-fonts-emoji python python-gobject legendary gogdl boxtron scx-scheds rauc btrfs-progs rsync earlyoom zram-generator udisks2 f3 upower libinput-tools podman crun passt fuse-overlayfs which inotify-tools jq qcom-va-driver sunshine moonlight-qt)
 
 # Dev-only packages — installed ONLY under NOVADECK_DEV=1, NEVER in a release base.
 # On-device bring-up tools: evtest reads raw /dev/input events; usbutils provides lsusb.

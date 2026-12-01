@@ -171,6 +171,40 @@ m34="$(eth_mounts 34)"; m30="$(eth_mounts 30)"
 rm -rf "$TMP/upper" "$TMP/bake"; eth_mounts 34 >/dev/null
 [[ -f "$TMP/upper/$ETH" ]] && ok "a target neither layer has is created before the bind" \
     || bad "no target for the tethering ipconfig.txt bind"
+# Lepton tool v3.2.3 mounts the tethering copy itself. A second bind of the same destination makes
+# podman refuse the container ("duplicate mount destination"), so ours steps aside -- on a stock
+# copy, and on one an earlier novadeck-android already edited before Steam's update landed.
+valve_eth='    podman_mount_entry "$(prefix)/ipconfig.txt" "/data/misc/apexdata/com.android.tethering/misc/ethernet/ipconfig.txt" rw'
+legacy_eth='    podman_mount_entry "$(prefix)/ipconfig.txt" "/data/misc/ethernet/ipconfig.txt" rw'
+check_eth_once() {  # LABEL
+    HOME="$H" bash "$RUNTIME" patch-lepton 2>/dev/null
+    HOME="$H" bash "$RUNTIME" patch-lepton 2>/dev/null      # twice: idempotent
+    local m34; m34="$(eth_mounts 34)"
+    [[ "$m34" == "/data/misc/ethernet/ipconfig.txt /data/$ETH " ]] && ! grep -q 'NOVADECK_ETH' "$L/liblepton/mounting.sh" \
+        && ok "$1: the tethering copy is mounted once, by Lepton itself" \
+        || bad "$1: SDK-34 mounts '$m34'"
+}
+add_valve_eth() {  # after the LAST line of the legacy mount's block, as v3.2.3 has it
+    python3 - "$L/liblepton/mounting.sh" "$legacy_eth" "$valve_eth" <<'PY'
+import sys
+p, legacy, valve = sys.argv[1:]
+lines = open(p).read().split("\n")
+i = lines.index(legacy) + 1
+if i < len(lines) and "novadeck-android: Android 14 reads" in lines[i]:
+    i = lines.index("    fi", i) + 1                 # past our block, where Steam's copy would have it
+lines.insert(i, valve)
+open(p, "w").write("\n".join(lines))
+PY
+}
+# A stock v3.2.3: the legacy mount followed by Valve's own tethering mount.
+sed -i '/novadeck-android: Android 14 reads the Ethernet/,/^    fi$/d' "$L/liblepton/mounting.sh"
+add_valve_eth; check_eth_once "a stock v3.2.3 Lepton"
+# A copy the committed runtime edited (our block present), then given Valve's line.
+sed -i "\|$(printf '%s' "$valve_eth" | sed 's/[][\.*^$|]/\\&/g')|d" "$L/liblepton/mounting.sh"
+git -C "$ROOT" show HEAD:rootfs/overlay/usr/bin/novadeck-android >"$TMP/runtime.head"
+HOME="$H" bash "$TMP/runtime.head" patch-lepton 2>/dev/null
+grep -q 'NOVADECK_ETH' "$L/liblepton/mounting.sh" || bad "could not build the copy the committed runtime edited"
+add_valve_eth; check_eth_once "a v3.2.3 Lepton our earlier edit already reached"
 
 echo
 echo "user units"

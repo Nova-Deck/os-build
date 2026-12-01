@@ -20,7 +20,7 @@ panel-calibration), and our first full-screen Decky page.
 | `0742` is free in our stack | `ls kernel/patches` |
 | Odin 3 carries twelve `rsinput.*` cmdline params in `boot/boards.map`; RP6 and Nova carry axis-range / trigger-deadzone DT props | `boot/boards.map:40`, the two DTS |
 | Our Odin 3 / RP6 / Nova DTS differ from retroforge's (82 / 12 / 34 diff lines): DT hunks are hand-applied | `diff` |
-| Retroid and Pocket Max triggers move ABS_HAT2X/Y -> ABS_Z/RZ. Pocket Max goes through InputPlumber (`sm8250-pocket_max_mcu.yaml` has the HAT2 rows); retroid and rsinput boards have NO InputPlumber config here, so Steam/SDL reads their evdev directly | `rootfs/overlay/etc/inputplumber` |
+| Retroid and Pocket Max triggers move ABS_HAT2X/Y -> ABS_Z/RZ. Every board goes through InputPlumber: the Pocket Max by our `sm8250-pocket_max_mcu.yaml` (had the HAT2 rows), the others by the configs InputPlumber itself ships (`/usr/share/inputplumber/devices/50-retroid_pocket{5,_mini,_flip2}` -> `ret1`/`ret2`, triggers read from HAT2X/Y; `50-retroid_pocket{6,_nova}`, `50-ayn_odin{2,3}` -> `rsinput1`). Unmapped Z/RZ fall to InputPlumber's default translation (analog triggers) | `/usr/share/inputplumber` on a card (corrected 2026-12-01; first read only our overlay) |
 | Air Y Pro triggers are digital (BTN_TL2/TR2): sticks-only calibration | `sm8250-air_y_pro_mcu.yaml` header |
 | The panel calibration already has the shape we need: `novadeck_panel.py` + `panel-calibration` CLI, state `/var/lib/novadeck/panel-calibration.json` keyed by `/sys/devices/soc0/serial_number`, Decky backend subprocess wrapper `py_modules/novadeck_control/panel.py`; the novadeck-control backend runs as root (`"flags": ["root"]`) | those files |
 | So retroforge's root D-Bus daemon (`retroforge-gamepadd`, `org.retroforge.Gamepad1`) is not needed | same |
@@ -65,7 +65,7 @@ panel-calibration), and our first full-screen Decky page.
 
 ## Status (2026-12-01)
 
-Phases 1-3 committed on the branch; nothing pushed, nothing HW-run. Phase 3 as built: the QAM
+Phases 1-3 committed on the branch; nothing pushed. Pocket Max HW-PASSED (see HW checks). Phase 3 as built: the QAM
 Controller tab (state, Calibrate…, stick deadzone sliders), the page at
 `/novadeck-control/gamepad-calibration` (Start, Reset behind a confirm, the wizard), backend
 `gamepad.py` (`PadGrab` + `Session`). The grab waits for the face buttons to be up and refuses if
@@ -75,21 +75,32 @@ they stay down; an unsaved preview is reverted by the page, by the grab's watchd
 
 - Wizard tuning: built as RECORD ONLY (each axis keeps its deadzone; rest noise above it is
   reported on the test step, not applied). The 3 % edge pull-in (`EDGE_PULL`) is kept. Unconfirmed.
-- HW test permission (a dev card from this branch: rsinput board + Pocket Max).
-- A Retroid card for the HAT2 -> Z/RZ check under Steam/SDL?
+- An RP5 / Mini / Flip 2 for the trigger check?
 
-## HW checks owed
+## HW checks
 
-1. The grab: on the calibration page, sticks and L2/R2 no longer move Steam's focus, on a direct
-   pad (rsinput) AND an InputPlumber pad (Pocket Max); Steam's A is not stuck afterwards.
-2. Kernel: sticks 0 at rest / +-32767 at the edge, triggers 0..32767, rumble.
-3. A saved calibration comes back after a reboot and a driver rebind.
+Pocket Max, dev card BUILD `20261201T084410Z` @ `780fa18`, 2026-12-01 — all PASSED:
+
+1. The wizard ran and saved from the page, with the grab on InputPlumber's xbox-elite pad
+   (InputPlumber EVIOCGRABs the driver node, so that is the path on every board).
+2. Driver absinfo: sticks +-32767, triggers Z/RZ 0..32767; the Elite pad's Z/RZ ramp 0..255 analog
+   (InputPlumber default translation), no trigger buttons.
+3. Rumble through the Elite pad (-> `pwm-vibrator`).
+4. The saved calibration is re-applied after a spi unbind/bind (new inputN, via udev) and after a
+   reboot (~8.8 s, before the session).
+5. Opened from the in-game QAM: the page comes up over the game, the game gets no input while the
+   wizard runs and gets it back after; B returns to the game. The home (QAM) button reached the
+   wizard as A (InputPlumber sends QuickAccess to an Xbox target as a Guide+A chord): fixed, a face
+   button pressed with Guide is no longer a press; re-tested on HW.
+
+Owed: RP5 / Mini / Flip 2 triggers (the upstream `ret1`/`ret2` HAT2 rows go dead; Z/RZ take the same
+default path as the Pocket Max). Nit: the apply unit runs twice per add (idempotent).
 
 ## Risks
 
 | Risk | Level | Mitigation |
 |---|---|---|
 | Stick/trigger motion drives Steam navigation during the wizard | HIGH | Step 11 grab, HW-proved before building the page |
-| Retroid triggers on Z/RZ mis-guessed by SDL (no InputPlumber on that path) | MEDIUM | Steam controller test on a Retroid card |
+| RP5/Mini/Flip 2 triggers: upstream `ret1`/`ret2` read HAT2, the driver now sends Z/RZ | LOW | Same default translation as the HW-passed Pocket Max; check on one of them |
 | `0792` (and `0791`) apply with fuzz / fail on the rewritten rsinput | LOW | Regenerate; reverse-apply check |
 | Start-up rest sampling moves defaults on a far-off unit before calibration | LOW | Same as today's Pocket Max auto-centre; HW-passed on retroforge's boards |

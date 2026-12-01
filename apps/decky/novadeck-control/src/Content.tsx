@@ -5,6 +5,7 @@ import { getConfig, getInstalledGames } from "./backend";
 import { useDebouncedTweaksSave } from "./hooks/useDebouncedSave";
 import { currentGame } from "./lib/games";
 import { styles } from "./styles";
+import { Controller } from "./tabs/Controller";
 import { Games } from "./tabs/Games";
 import { Panel } from "./tabs/Panel";
 import { Power } from "./tabs/Power";
@@ -86,6 +87,10 @@ export function Content() {
           { id: "Games", title: "Games", content: tabContent(<Games config={config} setConfig={setConfig} />) },
           { id: "Power", title: "Power", content: tabContent(<Power config={config} setConfig={setConfig} />) },
           { id: "Panel", title: "Panel", content: tabContent(<Panel />) },
+          // Only on boards whose pad driver calibrates through kernel patch 0742.
+          ...(config.gamepad
+            ? [{ id: "Controller", title: "Controller", content: tabContent(<Controller />) }]
+            : []),
         ]}
       />
     </div>

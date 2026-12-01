@@ -1,6 +1,11 @@
 import { call } from "@decky/api";
 import type {
   Config,
+  GamepadGrabResult,
+  GamepadRequest,
+  GamepadSample,
+  GamepadStatus,
+  GamepadWriteResult,
   InstalledGame,
   PanelCalibrateResult,
   PanelSaveResult,
@@ -23,3 +28,16 @@ export const calibratePanel = () => call<[], PanelCalibrateResult>("calibrate_pa
 export const setPanel = (rate: number, value: number) => call<[number, number], PanelValueResult>("set_panel", rate, value);
 export const savePanel = (rate: number) => call<[number], PanelSaveResult>("save_panel", rate);
 export const revertPanel = (rate: number) => call<[number], PanelValueResult>("revert_panel", rate);
+export const getGamepadStatus = () => call<[], GamepadStatus>("get_gamepad_status");
+/** Writes the whole candidate to the kernel, persists nothing. */
+export const gamepadPreview = (request: GamepadRequest) => call<[GamepadRequest], GamepadWriteResult>("gamepad_preview", request);
+/** Writes the candidate and merges it into this unit's saved entry. */
+export const gamepadSave = (request: GamepadRequest) => call<[GamepadRequest], GamepadWriteResult>("gamepad_save", request);
+/** Drops unsaved writes: driver defaults, then this unit's saved values. */
+export const gamepadRevert = () => call<[], GamepadWriteResult>("gamepad_revert");
+/** Driver defaults; this unit's saved entry deleted. */
+export const gamepadReset = () => call<[], GamepadWriteResult>("gamepad_reset");
+/** Holds the pad away from Steam until gamepadRelease() or ~3 s without a gamepadSample(). */
+export const gamepadGrab = (input: string) => call<[string], GamepadGrabResult>("gamepad_grab", input);
+export const gamepadSample = () => call<[], GamepadSample>("gamepad_sample");
+export const gamepadRelease = () => call<[], { released: boolean }>("gamepad_release");

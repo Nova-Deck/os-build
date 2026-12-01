@@ -1,7 +1,12 @@
-import { definePlugin } from "@decky/api";
+import { definePlugin, routerHook } from "@decky/api";
 import { Content } from "./Content";
+import { GAMEPAD_CALIBRATION_ROUTE, GamepadCalibrationPage } from "./pages/GamepadCalibration";
 
-export default definePlugin(() => ({
+export default definePlugin(() => {
+  // The calibration page is a full Steam page (the wizard does not fit the QAM), opened from the
+  // Controller tab. Registered for the plugin's lifetime, removed when Decky unloads it.
+  routerHook.addRoute(GAMEPAD_CALIBRATION_ROUTE, GamepadCalibrationPage);
+  return {
   name: "NovaDeck Control",
   content: <Content />,
   icon: (
@@ -28,4 +33,8 @@ export default definePlugin(() => ({
     </svg>
   ),
   alwaysRender: true,
-}));
+  onDismount() {
+    routerHook.removeRoute(GAMEPAD_CALIBRATION_ROUTE);
+  },
+  };
+});

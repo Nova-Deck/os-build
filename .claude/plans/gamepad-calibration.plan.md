@@ -63,11 +63,27 @@ panel-calibration), and our first full-screen Decky page.
     Pro) and reads A/B/Y from it. Released at the end, on unload, on a timeout, and by the kernel
     if the process dies. Prove on HW first that Steam stops navigating on both paths.
 
+## Status (2026-12-01)
+
+Phases 1-3 committed on the branch; nothing pushed, nothing HW-run. Phase 3 as built: the QAM
+Controller tab (state, Calibrate…, stick deadzone sliders), the page at
+`/novadeck-control/gamepad-calibration` (Start, Reset behind a confirm, the wizard), backend
+`gamepad.py` (`PadGrab` + `Session`). The grab waits for the face buttons to be up and refuses if
+they stay down; an unsaved preview is reverted by the page, by the grab's watchdog and on unload.
+
 ## Open decisions (asked 2026-12-01)
 
-- Phase 1 pushed alone, or the whole feature at once? (Started with Phase 1.)
-- Wizard records only (no noise-raised deadzone, no 3 % edge pull-in), per leave-tuning-to-the-user?
+- Wizard tuning: built as RECORD ONLY (each axis keeps its deadzone; rest noise above it is
+  reported on the test step, not applied). The 3 % edge pull-in (`EDGE_PULL`) is kept. Unconfirmed.
+- HW test permission (a dev card from this branch: rsinput board + Pocket Max).
 - A Retroid card for the HAT2 -> Z/RZ check under Steam/SDL?
+
+## HW checks owed
+
+1. The grab: on the calibration page, sticks and L2/R2 no longer move Steam's focus, on a direct
+   pad (rsinput) AND an InputPlumber pad (Pocket Max); Steam's A is not stuck afterwards.
+2. Kernel: sticks 0 at rest / +-32767 at the edge, triggers 0..32767, rumble.
+3. A saved calibration comes back after a reboot and a driver rebind.
 
 ## Risks
 

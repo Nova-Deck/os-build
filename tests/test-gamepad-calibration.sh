@@ -305,6 +305,140 @@ out=$("$CLI" set right_trigger 0x700 0 64 --device gamepad,rsinput) \
 out=$("$CLI" apply input3) && [[ $out == *'"right_trigger": [1792, 0, 64]'* ]] && ok || fail "CLI apply inputN"
 out=$("$CLI" set left_x 1 2 3 4 2>/dev/null); [[ $? -eq 1 && $out == *'"error"'* ]] && ok || fail "CLI set refuses an invalid range"
 out=$("$CLI" bogus 2>/dev/null); [[ $? -eq 1 && $out == *'"error"'* ]] && ok || fail "CLI unknown command errors"
+out=$("$CLI" preview '{"device": "gamepad,rsinput", "axes": {"left_x": [-1200, 4, 1190, 64], "left_trigger": [1550, 10, 64]}}') \
+  && [[ $(cat "$PAD/calibration/left_x") == "-1200 4 1190 64" && $(cat "$PAD/calibration/left_trigger") == "1550 10 64" ]] \
+  && ok || fail "CLI preview JSON writes the whole candidate"
+before=$(cat "$NOVADECK_GAMEPAD_STATE")
+out=$("$CLI" save '{"device": "gamepad,rsinput", "axes": {"left_y": [-1200, 0, 1200, 64], "right_y": [5, 0, 1, 64]}}' 2>/dev/null)
+[[ $? -eq 1 && $out == *'"error"'* && $(cat "$NOVADECK_GAMEPAD_STATE") == "$before" && $(cat "$PAD/calibration/left_y") != "-1200 0 1200 64" ]] \
+  && ok || fail "CLI save JSON refuses a candidate with one bad axis before any write"
+out=$("$CLI" save 'not json' 2>/dev/null); [[ $? -eq 1 && $out == *'not JSON'* ]] && ok || fail "CLI save refuses a non-JSON request"
+
+# ---------- the Decky backend: which nodes it holds, and what a held node reports ----------
+PLUGIN_PY="$ROOT/apps/decky/novadeck-control/py_modules"
+VSYS="$TMP/vsys"; VDEV="$TMP/vdev"
+mkdir -p "$VSYS/class/input" "$VDEV" "$VSYS/devices/platform/pad/input/input3/event3" \
+  "$VSYS/devices/platform/pad/input/input3/device/calibration"
+echo "3 -5 12 0 1801 1770" > "$VSYS/devices/platform/pad/input/input3/device/calibration/raw"
+mk_virtual() {  # name vendor keybitmap
+  local d="$VSYS/devices/virtual/input/$1"
+  mkdir -p "$d/id" "$d/capabilities" "$d/event-$1"
+  echo "$2" > "$d/id/vendor"; echo "$3" > "$d/capabilities/key"
+  ln -s "$d" "$VSYS/class/input/$1"; mkfifo "$VDEV/event-$1"
+}
+ln -s "$VSYS/devices/platform/pad/input/input3" "$VSYS/class/input/input3"; mkfifo "$VDEV/event3"
+# BTN_SOUTH is bit 304: the fifth long from the end, bit 48.
+mk_virtual input20 045e "7cdb000000000000 0 0 0 0"
+mk_virtual input21 28de "7cdb000000000000 0 0 0 0"   # Valve's per-game virtual pad
+mk_virtual input22 1234 "0 0 0 0 0 0 0 7"             # a virtual keyboard, no BTN_SOUTH
+out=$(NOVADECK_GAMEPAD_SYS_INPUT="$VSYS/class/input" NOVADECK_GAMEPAD_DEV_INPUT="$VDEV" \
+  PYTHONPATH="$PLUGIN_PY" python3 - "$TMP" <<'PY' 2>&1
+import errno, os, struct, sys, threading, time
+from novadeck_control import gamepad as g
+tmp = sys.argv[1]
+def check(name, cond):
+    print(("ok " if cond else "FAIL ") + name)
+dev = os.environ["NOVADECK_GAMEPAD_DEV_INPUT"]
+check("the pad's own node", g.pad_nodes("input3") == [dev + "/event3"])
+check("virtual gamepads only, Valve's excluded", g.virtual_gamepad_nodes() == [dev + "/event-input20"])
+check("an input name that is not inputN is refused", "error" in g.PadGrab(grab=lambda fd: None).start("../input3"))
+check("an inputN without a calibration group is refused", "error" in g.PadGrab(grab=lambda fd: None).start("input20"))
+
+def writer(node):  # open the write end so the backend's O_RDONLY|O_NONBLOCK open finds a peer
+    return os.open(node, os.O_RDWR | os.O_NONBLOCK)
+def ev(code, value):
+    return struct.pack("@llHHi", 0, 0, g.EV_KEY, code, value)
+
+# rsinput/retroid: nothing holds the pad's node, so the backend holds it.
+w = writer(dev + "/event3")
+grab = g.PadGrab(grab=lambda fd: None, buttons_down=lambda fd: False, watchdog_s=0.6)
+res = grab.start("input3")
+check("grabs the pad's own node when it is free", res == {"grabbed": [dev + "/event3"]})
+os.write(w, ev(g.BTN_SOUTH, 0))                      # the release of the press that opened it
+os.write(w, ev(g.BTN_EAST, 1) + ev(g.BTN_EAST, 0))   # a whole B
+os.write(w, ev(g.BTN_WEST, 1) + ev(g.BTN_WEST, 0))   # Y on the west code
+time.sleep(0.4)
+s = grab.sample()
+check("raw read from the pad's own calibration/raw", s["raw"] == [3, -5, 12, 0, 1801, 1770])
+check("a release counts only after its press was seen", s["released"] == ["b", "y"])
+check("released buttons are handed over once", grab.sample()["released"] == [])
+time.sleep(1.2)                                      # no sample() for longer than the watchdog
+check("the watchdog lets go when the page stops polling", not grab.sample()["grabbed"])
+grab.release(); os.close(w)
+
+# Pocket Max / Air Y Pro: InputPlumber holds the pad's node (EBUSY), so its virtual pad is held.
+held = []
+def grab_fd(fd):
+    if os.readlink("/proc/self/fd/%d" % fd).endswith("/event3"):
+        raise OSError(errno.EBUSY, "busy")
+    held.append(os.readlink("/proc/self/fd/%d" % fd))
+w3, w20 = writer(dev + "/event3"), writer(dev + "/event-input20")
+grab = g.PadGrab(grab=grab_fd, buttons_down=lambda fd: False)
+res = grab.start("input3")
+check("falls back to InputPlumber's virtual pad on EBUSY", res == {"grabbed": [dev + "/event-input20"]} and held == [dev + "/event-input20"])
+grab.release()
+check("release() stops holding", not grab.sample()["grabbed"])
+
+# Nothing can be held: an error, and nothing left open.
+grab = g.PadGrab(grab=lambda fd: (_ for _ in ()).throw(OSError(errno.EBUSY, "busy")), buttons_down=lambda fd: False)
+before = len(os.listdir("/proc/self/fd"))
+res = grab.start("input3")
+check("no holdable node is an error, nothing stays open", "error" in res and len(os.listdir("/proc/self/fd")) == before)
+
+# A busy pad node is not left open behind the fallback.
+before = len(os.listdir("/proc/self/fd"))
+grab = g.PadGrab(grab=grab_fd, buttons_down=lambda fd: False)
+grab.start("input3"); grab.release()
+check("nothing stays open after a busy fallback is released", len(os.listdir("/proc/self/fd")) == before)
+
+# A face button that stays down past KEYS_UP_S: no grab (its release would be lost to Steam).
+g.KEYS_UP_S, saved = 0.1, g.KEYS_UP_S
+grab = g.PadGrab(grab=lambda fd: None, buttons_down=lambda fd: True)
+res = grab.start("input3")
+check("a button held past the wait refuses the grab", "error" in res and not grab.active() and len(os.listdir("/proc/self/fd")) == before)
+g.KEYS_UP_S = saved
+
+# The session: an unsaved preview is reverted when the grab's watchdog lets go and on shutdown;
+# a save or a revert clears it.
+calls = []
+cli = {n: (lambda n: lambda *a: calls.append(n) or {})(n) for n in ("preview", "save", "revert", "reset")}
+sess = g.Session(grab_factory=lambda on_expire: g.PadGrab(grab=lambda fd: None, buttons_down=lambda fd: False,
+                                                           watchdog_s=0.3, on_expire=on_expire), cli=cli)
+sess.grab.start("input3"); sess.preview({"axes": {}})
+time.sleep(1.0)
+check("the watchdog reverts an unsaved preview", calls == ["preview", "revert"] and not sess.grab.active())
+calls.clear(); sess.preview({"axes": {}}); sess.save({"axes": {}}); sess.shutdown()
+check("a saved preview is not reverted on shutdown", calls == ["preview", "save"])
+calls.clear(); sess.preview({"axes": {}}); sess.shutdown()
+check("shutdown reverts an unsaved preview", calls == ["preview", "revert"])
+cli["revert"] = lambda *a: calls.append("revert") or {"error": "x"}
+calls.clear(); sess.preview({"axes": {}}); sess.revert(); sess.shutdown()
+check("a failed revert keeps the preview pending", calls == ["preview", "revert", "revert"])
+
+# The grab waits for a held face button to be let go (Steam saw its press).
+calls = {"n": 0}
+def down(fd):
+    calls["n"] += 1
+    return calls["n"] < 4
+t0 = time.monotonic()
+grab = g.PadGrab(grab=lambda fd: None, buttons_down=down)
+grab.start("input3")
+check("waits for the face buttons to be up before grabbing", calls["n"] >= 4 and time.monotonic() - t0 < g.KEYS_UP_S)
+grab.release(); os.close(w3); os.close(w20)
+
+os.makedirs(os.environ["NOVADECK_GAMEPAD_SYS_INPUT"] + "/input3/device/calibration", exist_ok=True)
+open(os.environ["NOVADECK_GAMEPAD_SYS_INPUT"] + "/input3/device/calibration/axes", "w").write("left_x\n")
+check("has_gamepad sees a calibration group", g.has_gamepad())
+PY
+)
+while IFS= read -r line; do
+  case $line in
+    "ok "*) ok ;;
+    "FAIL "*) fail "backend: ${line#FAIL }" ;;
+    *) [[ -n $line ]] && fail "backend: $line" ;;
+  esac
+done <<< "$out"
+[[ $out == *"ok has_gamepad"* ]] || fail "backend harness did not finish: $(tail -3 <<< "$out")"
 
 # ---------- the systemd and udev wiring agree ----------
 OV="$ROOT/rootfs/overlay"

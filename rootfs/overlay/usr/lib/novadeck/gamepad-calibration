@@ -8,6 +8,10 @@
                                               write one axis (sticks: min center max deadzone,
                                               triggers: rest full deadzone) and save it, or only
                                               write it with --preview
+  gamepad-calibration preview JSON            write a whole candidate, persist nothing
+  gamepad-calibration save JSON               write a whole candidate and save it
+                                              (JSON: {"device": ID, "axes": {AXIS: [V...]}}; every
+                                              axis is validated before the first write)
   gamepad-calibration revert                  drop unsaved writes: defaults, then the saved values
   gamepad-calibration reset                   every pad back to its driver defaults, saved entries
                                               deleted
@@ -51,6 +55,15 @@ def set_request(args):
     return request, preview
 
 
+def json_request(args):
+    if len(args) != 1:
+        raise RuntimeError('usage: preview|save \'{"device": ID, "axes": {AXIS: [V...]}}\'')
+    try:
+        return json.loads(args[0])
+    except ValueError as e:
+        raise RuntimeError("request is not JSON: %s" % e) from e
+
+
 def main(argv):
     command = argv[1] if len(argv) > 1 else "status"
     try:
@@ -61,6 +74,9 @@ def main(argv):
         if command == "set":
             request, preview = set_request(argv[2:])
             return novadeck_gamepad.preview(request) if preview else novadeck_gamepad.save(request)
+        if command in ("preview", "save"):
+            request = json_request(argv[2:])
+            return novadeck_gamepad.preview(request) if command == "preview" else novadeck_gamepad.save(request)
         if command == "revert":
             return novadeck_gamepad.revert()
         if command == "reset":

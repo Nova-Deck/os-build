@@ -260,7 +260,9 @@ art_env="$(awk '/^ART_ENV=\x27/{f=1} f{print} f&&/\x27$/{exit}' "$RUNTIME" | sed
 # env by absolute path: ART_ENV exports the guest's PATH, which has no env on the host.
 exported="$(sh -c "${art_env} $(command -v env)" 2>/dev/null)"
 missing=""
-for v in ANDROID_ROOT ANDROID_DATA ANDROID_ART_ROOT ANDROID_I18N_ROOT ANDROID_TZDATA_ROOT BOOTCLASSPATH; do
+# DEX2OATBOOTCLASSPATH too: Android 14's ART aborts without it ("BOOTCLASSPATH and
+# DEX2OATBOOTCLASSPATH must not be empty", in GetDefaultBootImageLocation), Android 11's did not.
+for v in ANDROID_ROOT ANDROID_DATA ANDROID_ART_ROOT ANDROID_I18N_ROOT ANDROID_TZDATA_ROOT BOOTCLASSPATH DEX2OATBOOTCLASSPATH; do
     grep -q "^$v=" <<<"$exported" || missing+=" $v"
 done
 [[ -n $art_env && -z $missing ]] && ok "ART_ENV exports everything the guest's ART needs" \

@@ -357,12 +357,14 @@ framework_wanted() {
 
 # ART run from podman exec has none of init's environment: no PATH to the ART apex, no boot class
 # path -- which Android 11 keeps in /init.environ.rc and Android 12+ derives at boot into
-# /data/system/environ/classpath. -Xmx512m because a 1g heap asks for a 2 GB region below 4 GB, which the guest cannot find.
+# /data/system/environ/classpath. Android 14's ART also aborts without DEX2OATBOOTCLASSPATH, which
+# it reads to find the boot image. -Xmx512m because a 1g heap asks for a 2 GB region below 4 GB, which the guest cannot find.
 # One export per statement: a bare newline would end the export, leaving the rest unexported.
 ART_ENV='export ANDROID_ROOT=/system ANDROID_DATA=/data ANDROID_ART_ROOT=/apex/com.android.art;
   export ANDROID_I18N_ROOT=/apex/com.android.i18n ANDROID_TZDATA_ROOT=/apex/com.android.tzdata;
   export PATH=/apex/com.android.art/bin:/system/bin;
-  export BOOTCLASSPATH="$(cat /init.environ.rc /data/system/environ/classpath 2>/dev/null | awk "\$1 == \"export\" && \$2 == \"BOOTCLASSPATH\" {print \$3; exit}")"; '
+  export BOOTCLASSPATH="$(cat /init.environ.rc /data/system/environ/classpath 2>/dev/null | awk "\$1 == \"export\" && \$2 == \"BOOTCLASSPATH\" {print \$3; exit}")";
+  export DEX2OATBOOTCLASSPATH="$(cat /init.environ.rc /data/system/environ/classpath 2>/dev/null | awk "\$1 == \"export\" && \$2 == \"DEX2OATBOOTCLASSPATH\" {print \$3; exit}")"; '
 FW_GUEST=/data/local/tmp/novadeck-fw
 
 # Guest shell with ART's environment, stderr kept (the build log wants it); files in and out.

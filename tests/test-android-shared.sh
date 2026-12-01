@@ -405,6 +405,15 @@ done
     && ! grep -q 'iget-object v0, v2,' "$TMP/ss34.smali" \
     && ok "SDK 34 reads SystemServer through its own register (v14), not Android 11's v2" \
     || bad "SDK 34 used the wrong register for this"
+# The host decides when the screen sleeps: Android's own timeout and screensaver would black the
+# shared window out after a minute (Android 14's defaults; the guest runs on "battery"), and an app
+# brought forward wakes Android first.
+grep -qF "settings put system screen_off_timeout 2147483647; settings put secure screensaver_enabled 0" "$RUNTIME" \
+    && grep -qF "settings put secure screensaver_activate_on_dock 0; settings put secure screensaver_activate_on_sleep 0" "$RUNTIME" \
+    && ok "Android's display timeout and screensaver are off in the shared container" \
+    || bad "the shared container keeps Android's display timeout or screensaver"
+grep -qF 'input keyevent KEYCODE_WAKEUP; appops set $pkg REQUEST_INSTALL_PACKAGES allow; am start -n $comp' "$RUNTIME" \
+    && ok "an app brought forward wakes Android first" || bad "cmd_run opens an app on a sleeping Android"
 if python3 "$RESTORE" "$TMP/ss34.smali" 99 2>/dev/null; then bad "an SDK without a list was accepted"
 else ok "an SDK with no service list is refused"; fi
 # compile-odex.sh is Android 11's (ethernet-service.jar, the dalvik-cache apex jars); any other

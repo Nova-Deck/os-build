@@ -769,6 +769,11 @@ cmd_daemon() {
   # No setup wizard runs here, and Android ignores Home ("user setup is in progress") until setup is
   # marked done. It gets reset, so set it on every boot.
   asx 'settings put secure user_setup_complete 1; settings put global device_provisioned 1' >/dev/null || true
+  # The host decides when the screen sleeps. Android's own timeout and screensaver (Android 14's
+  # defaults: 60 s, dreams on dock; the guest runs on "battery") would black the shared window out.
+  asx 'settings put system screen_off_timeout 2147483647; settings put secure screensaver_enabled 0;
+       settings put secure screensaver_activate_on_dock 0; settings put secure screensaver_activate_on_sleep 0;
+       input keyevent KEYCODE_WAKEUP' >/dev/null || true
   # Google checked this Android in under whatever identity it had before. With no account signed in
   # yet, clear that so it checks in again as the certified build.
   if [[ -n "$NOVADECK_ANDROID_PROPS" && "$(cat "${SYS}/props-rev" 2>/dev/null)" != "$PROPS_REV" ]]; then
@@ -884,8 +889,9 @@ cmd_run() {
   # Tell gamescope the shared Android window belongs to this Steam title.
   appid="$(steam_launch_appid)"
   set_window_appid "${appid:-0}"
-  # Toggling "install unknown apps" at runtime kills the app; grant it up front.
-  asx "appops set $pkg REQUEST_INSTALL_PACKAGES allow; am start -n $comp" >/dev/null || true
+  # Toggling "install unknown apps" at runtime kills the app; grant it up front. Wake Android first,
+  # in case an earlier start left it asleep.
+  asx "input keyevent KEYCODE_WAKEUP; appops set $pkg REQUEST_INSTALL_PACKAGES allow; am start -n $comp" >/dev/null || true
 
   # Steam counts a title as running while it owns a window, so hand the shared window back on the
   # way out or Exit Game never finishes.

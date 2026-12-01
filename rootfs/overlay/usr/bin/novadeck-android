@@ -202,6 +202,25 @@ patch("liblepton/mounting.sh",
            '    # namespaces\n'
            '    podman_cmdline --pid=private --ipc=private --uts=private\n',))
 
+# DNS on an Android 14 guest. Lepton writes the container's address, gateway and DNS (the host's, as
+# pasta forwards them) into the legacy /data/misc/ethernet/ipconfig.txt only; Android 14's tethering
+# module reads its own copy under apexdata, and Lepton 14's baked /data ships that one with a build
+# machine's 172.17.0.x. pasta answers DNS only at the host's gateway, so every lookup timed out. The
+# generated file goes over that path too. The target is created only when neither the bake (the
+# overlay's lower dir) nor the container's data has it, so the baked directory keeps its modes.
+patch("liblepton/mounting.sh",
+      '    podman_mount_entry "$(prefix)/ipconfig.txt" "/data/misc/ethernet/ipconfig.txt" rw\n',
+      '    podman_mount_entry "$(prefix)/ipconfig.txt" "/data/misc/ethernet/ipconfig.txt" rw\n'
+      '    # novadeck-android: Android 14 reads the Ethernet config from the tethering module\n'
+      '    if [[ -n "${NOVADECK_ANDROID_OVERLAY:-}" && "$(android_sdk_version)" != "30" ]]; then\n'
+      '        local NOVADECK_ETH=misc/apexdata/com.android.tethering/misc/ethernet/ipconfig.txt\n'
+      '        if [[ ! -e "${BAKED_SYSTEM_DATA_DIR}/${NOVADECK_ETH}" && ! -e "${DATA_OVERLAY}/${NOVADECK_ETH}" ]]; then\n'
+      '            mkdir -p "${DATA_OVERLAY}/${NOVADECK_ETH%/*}"\n'
+      '            touch "${DATA_OVERLAY}/${NOVADECK_ETH}"\n'
+      '        fi\n'
+      '        podman_mount_entry "$(prefix)/ipconfig.txt" "/data/${NOVADECK_ETH}" rw\n'
+      '    fi\n')
+
 # The extra rootfs overlays, walked the same way as Lepton's own guestos slot.
 patch("liblepton/mounting.sh",
       '    for OVERLAY in "${LEPTON_OVERLAY}" "${GUESTOS_OVERLAY}"; do\n',

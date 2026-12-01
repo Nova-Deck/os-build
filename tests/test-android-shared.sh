@@ -122,6 +122,35 @@ printf '%s\n' "$base" | sed 's|^    # namespaces$|    # novadeck-android: stay i
 grep -q 'stay in the service cgroup' "$L/liblepton/mounting.sh" || bad "could not build the old patched copy"
 check_cgroup_edit "a copy patched by the previous novadeck-android"
 
+# DNS on an Android 14 guest: Lepton's generated ipconfig.txt also goes over the tethering module's
+# copy (apexdata), which Lepton 14's bake ships stale; an SDK-30 guest's mounts are Valve's alone.
+cat >>"$L/liblepton/mounting.sh" <<'MOUNTS'
+setup_eth() {
+    DATA_OVERLAY="$(data_mount_path)"
+    mkdir -p "${DATA_OVERLAY}/misc/ethernet"
+    touch "${DATA_OVERLAY}/misc/ethernet/ipconfig.txt"
+    podman_mount_entry "$(prefix)/ipconfig.txt" "/data/misc/ethernet/ipconfig.txt" rw
+}
+MOUNTS
+HOME="$H" bash "$RUNTIME" patch-lepton 2>/dev/null
+ETH=misc/apexdata/com.android.tethering/misc/ethernet/ipconfig.txt
+eth_mounts() {  # SDK -> the /data targets setup_eth mounts
+    ( SDK="$1"; podman_cmdline() { :; }; android_sdk_version() { echo "$SDK"; }
+      podman_mount_entry() { printf '%s ' "$2"; }; prefix() { echo "$TMP/prefix"; }
+      data_mount_path() { echo "$TMP/upper"; }; BAKED_SYSTEM_DATA_DIR="$TMP/bake"
+      NOVADECK_ANDROID_OVERLAY=x; source "$L/liblepton/mounting.sh"; setup_eth )
+}
+rm -rf "$TMP/upper" "$TMP/bake"; mkdir -p "$TMP/bake/${ETH%/*}"; : >"$TMP/bake/$ETH"
+m34="$(eth_mounts 34)"; m30="$(eth_mounts 30)"
+[[ "$m34" == "/data/misc/ethernet/ipconfig.txt /data/$ETH " && "$m30" == "/data/misc/ethernet/ipconfig.txt " ]] \
+    && ok "an SDK-34 guest gets the generated ipconfig.txt over the tethering module's copy too; SDK 30 does not" \
+    || bad "ipconfig mounts: SDK 34 '$m34', SDK 30 '$m30'"
+[[ ! -e "$TMP/upper/$ETH" ]] && ok "a target the bake already has is not created in the container's data" \
+    || bad "the bake's ipconfig.txt was shadowed by a new one in the container's data"
+rm -rf "$TMP/upper" "$TMP/bake"; eth_mounts 34 >/dev/null
+[[ -f "$TMP/upper/$ETH" ]] && ok "a target neither layer has is created before the bind" \
+    || bad "no target for the tethering ipconfig.txt bind"
+
 echo
 echo "user units"
 

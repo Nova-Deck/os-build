@@ -110,6 +110,20 @@ Still owed: installing + updating an app from Play, keyboard + gamepads in an ap
 certification state (step 4: no Android 14 identity props yet -- the guest is Lepton's userdebug
 test-keys build), the 0023 commit + relock of both locks, and a decision on CONFIG_USERFAULTFD.
 
+## HW run 4: the OTA migration (Odin 3, 2026-12-01) -- PASSED
+
+A v1.0.3 dev card (`dc9a409`, BUILD 20261201T133947Z): Play set up the normal way (Lepton 11
+installed by the tile), signed in, a game installed (Subway Surfers), Lepton 14 NOT installed.
+Then the bundle `novadeck-20261201T141914Z` (`51130f0`, dev, signature verified with the shipped
+system.conf) by rauc into slot B, mark-good. First Play start, unaided:
+Lepton 14 downloaded through Steam (~2.5 min) -> move (flatten) -> Android 14 first boot (~28 s,
+user upgraded: MAIN flag) -> framework fix built (~33 s) -> restart onto it. Result: SDK 34,
+Pixel 8 identity, density 320, the Google account and the game kept, 0 crashes, DNS, screen awake,
+keyboard set; the v1.0.3 un-keyed fix was adopted as lepton-v3.0.3-sdk30.
+**USERFAULTFD (`2a9d577`) PROVEN:** ART logs "Using CollectorTypeCMC GC", 0 read-barrier
+mismatches, 0 imageless fallbacks -- the prebuilt boot image is used; the fix build fell from
+~100 s to ~33 s.
+
 ## Merge rule
 
 From step 3 on, a device with Lepton 14 installed picks it (step 2) and so MIGRATES its container. The

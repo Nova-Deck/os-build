@@ -97,6 +97,19 @@ Also seen, not blocking: `android.hardware.atrace@1.0-service` aborts (no tracef
 
 Run 3: restore the Android 11 backup on the Odin 3, deploy, launch -- the full migration.
 
+## HW run 3 (Odin 3, 2026-12-01) -- PASSED
+
+From the restored Android 11 container (host backup), branch @ `bdbb002`: the move flattened the 11
+bake in (0.15 s), Android 14 booted over it and RAN its user upgrade (user 0 flags 19475 with MAIN,
+UserProperties present), the framework fix built (~100 s) and Android restarted onto it. Play
+services: 0 crashes. DNS, density 320, screen awake. The user is in Google Play with their account,
+on Android 14, unaided. The backup machinery was dropped before this run (user: "either it works or
+it doesnt; and a backup a user can't reuse is lost Mb anyway").
+
+Still owed: installing + updating an app from Play, keyboard + gamepads in an app, Play Protect
+certification state (step 4: no Android 14 identity props yet -- the guest is Lepton's userdebug
+test-keys build), the 0023 commit + relock of both locks, and a decision on CONFIG_USERFAULTFD.
+
 ## Merge rule
 
 From step 3 on, a device with Lepton 14 installed picks it (step 2) and so MIGRATES its container. The

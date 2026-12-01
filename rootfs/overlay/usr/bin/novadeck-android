@@ -709,6 +709,10 @@ start_android() {
   NOVADECK_ANDROID_PROPS=""
   [[ "$(guest_sdk)" == 30 ]] && NOVADECK_ANDROID_PROPS=1
   export NOVADECK_ANDROID_OVERLAY="$overlays" NOVADECK_ANDROID_PROPS
+  # Android 14 leaves /data/media at 0550, and Lepton removes and relinks media/0 (external
+  # storage) on every start: without the owner's write bit back, every start after the first one on
+  # 14 dies in that rm. Android sets its own mode again when it boots.
+  chmod u+w "${SYS}/data/baked/data_overlay/media" 2>/dev/null || true
 
   "$LEPTON" waitforexitandrun &
   LEPTON_PID=$!

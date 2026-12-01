@@ -414,6 +414,15 @@ grep -qF "settings put system screen_off_timeout 2147483647; settings put secure
     && grep -qF "settings put secure screensaver_activate_on_dock 0; settings put secure screensaver_activate_on_sleep 0" "$RUNTIME" \
     && ok "Android's display timeout and screensaver are off in the shared container" \
     || bad "the shared container keeps Android's display timeout or screensaver"
+# Android 14 leaves /data/media at 0550, and Lepton relinks media/0 with an rm on every start: the
+# owner's write bit is put back before each Lepton start (start_android runs twice when the
+# framework fix is built), or every start after the first one on 14 fails.
+sa="$(awk '/^start_android\(\) \{/,/^\}/' "$RUNTIME")"
+chm="$(grep -n 'chmod u+w "${SYS}/data/baked/data_overlay/media"' <<<"$sa" | cut -d: -f1)"
+lep="$(grep -n '"$LEPTON" waitforexitandrun' <<<"$sa" | cut -d: -f1)"
+[[ -n $chm && -n $lep && $chm -lt $lep ]] \
+    && ok "every Lepton start first gives /data/media its owner's write bit back (Android 14 leaves 0550)" \
+    || bad "start_android runs Lepton on a /data/media Android 14 left read-only"
 grep -qF 'input keyevent KEYCODE_WAKEUP; appops set $pkg REQUEST_INSTALL_PACKAGES allow; am start -n $comp' "$RUNTIME" \
     && ok "an app brought forward wakes Android first" || bad "cmd_run opens an app on a sleeping Android"
 if python3 "$RESTORE" "$TMP/ss34.smali" 99 2>/dev/null; then bad "an SDK without a list was accepted"

@@ -265,6 +265,21 @@ dirs="$(HOME="$H" bash "$RUNTIME" overlay-dirs 2>/dev/null)"
 [[ " $dirs " != *"sdk30"* ]] \
     && ok "an SDK-34 guest named v3.0.3 gets neither the SDK-30 fix nor the SDK-30 props" \
     || bad "the SDK-34 guest was handed SDK-30 state: $dirs"
+# The density is every guest's; the Pixel 5 identity only the SDK-30 guest's.
+P30="$S/props-v3.0.3-sdk30"; P34="$S/props-v3.0.3-sdk34"
+[[ " $dirs " == *" $P34 "* && "$(grep -c '^ro\.sf\.lcd_density=320$' "$P34/vendor/build.prop" 2>/dev/null)" == 1 ]] \
+    && ok "an SDK-34 guest gets the 320 dpi density" || bad "SDK-34 density: dirs=$dirs"
+[[ ! -e "$P34/system/build.prop" ]] && ! grep -q 'Pixel 5\|redfin' "$P34/vendor/build.prop" \
+    && ok "an SDK-34 guest gets no Pixel 5 / Android 11 identity" || bad "the SDK-34 props carry the Android 11 identity"
+grep -q '^ro\.product\.vendor\.model=Pixel 5$' "$P30/vendor/build.prop" \
+    && [[ "$(grep -c '^ro\.sf\.lcd_density=320$' "$P30/vendor/build.prop")" == 1 ]] \
+    && ok "an SDK-30 guest keeps both the identity and the density" || bad "the SDK-30 props lost the identity or the density"
+rm -rf "$P34"; echo 'ro.sf.lcd_density=180' >>"$LD/images/rootfs/vendor/build.prop"   # an image that sets its own
+HOME="$H" bash "$RUNTIME" overlay-dirs >/dev/null 2>&1
+[[ "$(grep -c '^ro\.sf\.lcd_density=' "$P34/vendor/build.prop")" == 1 ]] && grep -qx 'ro.sf.lcd_density=320' "$P34/vendor/build.prop" \
+    && ok "an image's own density line is replaced, not followed (the first ro. value wins)" \
+    || bad "density lines: $(grep '^ro\.sf\.lcd_density=' "$P34/vendor/build.prop" | paste -sd' ')"
+sed -i '/^ro\.sf\.lcd_density=/d' "$LD/images/rootfs/vendor/build.prop"
 rm -rf "$S/framework"; mkdir -p "$S/framework"; echo log >"$S/framework/lepton-v3.0.3.failed"
 HOME="$H" bash "$RUNTIME" overlay-dirs >/dev/null 2>&1
 [[ -f "$S/framework/lepton-v3.0.3-sdk30.failed" && ! -e "$S/framework/lepton-v3.0.3.failed" ]] \

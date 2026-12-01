@@ -227,7 +227,8 @@ EOF
 
 # Google refuses Play sign-in on an uncertified build ("This device isn't Play Protect certified"),
 # and Lepton identifies as a userdebug test-keys build. These present the certified Pixel 5 build of
-# the SAME Android 11 release instead -- which is why they are generated only for an SDK-30 guest.
+# the SAME Android 11 release instead -- which is why that identity goes into an SDK-30 guest only;
+# any other guest gets its own vendor build.prop with the density alone.
 # Generated from the installed Lepton so they follow its updates; bump PROPS_REV when a value changes.
 # ro.build.type stays Lepton's userdebug: with "user" the vendor interface check fails and "Android
 # System: there's an internal problem with your device" appears on every start.
@@ -237,11 +238,14 @@ PROPS_FP=google/redfin/redfin:11/RQ3A.211001.001/7641976:user/release-keys
 # its size on a 6" 1080p panel. 320 gives a phone layout (540 dp wide).
 LCD_DENSITY=320
 props_overlay() {
-  local ver="$1" src="${LEPTON_DIR}/images/rootfs" out f
+  local ver="$1" sdk="$2" src="${LEPTON_DIR}/images/rootfs" out f
   out="${SYS}/props-${ver}"
   if [[ "$(cat "$out/.rev" 2>/dev/null)" != "$PROPS_REV" ]]; then
     rm -rf "$out"
-    for f in system/build.prop system/system_ext/build.prop system/product/build.prop \
+    if [[ "$sdk" != 30 && -f "$src/vendor/build.prop" ]]; then
+      install -Dm0644 "$src/vendor/build.prop" "$out/vendor/build.prop"
+    fi
+    [[ "$sdk" == 30 ]] && for f in system/build.prop system/system_ext/build.prop system/product/build.prop \
         vendor/build.prop vendor/odm/etc/build.prop; do
       [[ -f "$src/$f" ]] || continue
       mkdir -p "$out/${f%/*}"
@@ -261,8 +265,13 @@ props_overlay() {
     if [[ -f "$out/system/build.prop" ]] && ! grep -q '^ro\.build\.fingerprint=' "$out/system/build.prop"; then
       echo "ro.build.fingerprint=${PROPS_FP}" >>"$out/system/build.prop"
     fi
+    # Replaced where the image sets one, since the first ro. value read wins.
     if [[ -f "$out/vendor/build.prop" ]]; then
-      echo "ro.sf.lcd_density=${LCD_DENSITY}" >>"$out/vendor/build.prop"
+      if grep -q '^ro\.sf\.lcd_density=' "$out/vendor/build.prop"; then
+        sed -i "s/^ro\.sf\.lcd_density=.*/ro.sf.lcd_density=${LCD_DENSITY}/" "$out/vendor/build.prop"
+      else
+        echo "ro.sf.lcd_density=${LCD_DENSITY}" >>"$out/vendor/build.prop"
+      fi
     fi
     echo "$PROPS_REV" >"$out/.rev"
   fi
@@ -424,9 +433,8 @@ overlay_dirs() {
     say "the framework fix targets Android SDK $(cat "${FW_TOOLS}/api" 2>/dev/null || echo '(none)'), and Lepton's image" \
         "${ver:-(unknown)} is SDK ${sdk:-(unknown)}; apps that need the services Lepton strips may crash"
   fi
-  if [[ "$sdk" == 30 ]]; then
-    dirs+=("$(props_overlay "${key:-unknown}")")
-  fi
+  # The density for every guest; the certified identity for an SDK-30 one only (props_overlay).
+  [[ -n "$key" ]] && dirs+=("$(props_overlay "$key" "$sdk")")
   echo "${dirs[*]}"
 }
 

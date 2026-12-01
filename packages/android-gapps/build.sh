@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Fetch and verify the Google Play payload for the shared Android container (see payload.pin).
+# Fetch and verify the Google Play payloads for the shared Android container: payload.pin (Android
+# 11, SDK 30) and payload-sdk34.pin (Android 14).
 #
 #   packages/android-gapps/build.sh     # host side, no container: downloads + sha256 + unzip
 #
@@ -9,6 +10,7 @@
 #   work/android-gapps/out/system/system_ext/priv-app/GoogleServicesFramework/...
 #   work/android-gapps/out/system/{product,system_ext}/etc/{permissions,sysconfig}/...
 #   work/android-gapps/out/system/product/app/SimpleKeyboard/SimpleKeyboard.apk
+#   work/android-gapps/out-sdk34/system/...   the same layout, for the SDK-34 guest
 #
 # SELF-CACHING, the same shape as the other payload packages: .inputs.sha256 records the digest of
 # the committed inputs, and a matching marker with every artifact present is a no-op. Downloads are
@@ -18,9 +20,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PKGDIR="$ROOT/packages/android-gapps"
 PIN="$PKGDIR/payload.pin"
+PIN34="$PKGDIR/payload-sdk34.pin"
 WORKDIR="$ROOT/work/android-gapps"
 CACHE="$WORKDIR/cache"
 OUT="$WORKDIR/out"
+OUT34="$WORKDIR/out-sdk34"
 MARKER="$WORKDIR/.inputs.sha256"
 
 pin_field() { sed -n "s/^$2:[[:space:]]*//p" "$1" | head -1; }
@@ -32,19 +36,28 @@ PHONESKY="$(pin_field "$PIN" phonesky_member)";    PHONESKY_SHA="$(pin_field "$P
 KBD_URL="$(pin_field "$PIN" keyboard_url)";        KBD_SHA="$(pin_field "$PIN" keyboard_sha256)"
 KBD_DEST="$(pin_field "$PIN" keyboard_dest)"
 mapfile -t MTG11_MEMBERS < <(pin_list "$PIN" mtg11_member)
+ZIP34_URL="$(pin_field "$PIN34" zip_url)"
+mapfile -t MEMBERS34 < <(pin_list "$PIN34" member)   # ZIP_PATH SHA256 [DEST]
 : "${MTG11_URL:?payload.pin: missing mtg11_url}"; : "${MTG11_SHA:?payload.pin: missing mtg11_sha256}"
 : "${MTG14_URL:?payload.pin: missing mtg14_url}"
 : "${PHONESKY:?payload.pin: missing phonesky_member}"; : "${PHONESKY_SHA:?payload.pin: missing phonesky_sha256}"
 : "${KBD_URL:?payload.pin: missing keyboard_url}"; : "${KBD_SHA:?payload.pin: missing keyboard_sha256}"
 : "${KBD_DEST:?payload.pin: missing keyboard_dest}"
 [ "${#MTG11_MEMBERS[@]}" -gt 0 ] || { echo "ERROR: payload.pin lists no mtg11_member" >&2; exit 1; }
+: "${ZIP34_URL:?payload-sdk34.pin: missing zip_url}"
+[ "${#MEMBERS34[@]}" -gt 0 ] || { echo "ERROR: payload-sdk34.pin lists no member" >&2; exit 1; }
 
-HASH="$(cat "$PKGDIR/build.sh" "$PIN" | sha256sum | cut -d' ' -f1)"
-ARTIFACTS=("${MTG11_MEMBERS[@]}" "$PHONESKY" "$KBD_DEST")
+HASH="$(cat "$PKGDIR/build.sh" "$PIN" "$PIN34" | sha256sum | cut -d' ' -f1)"
+ARTIFACTS=("${MTG11_MEMBERS[@]/#/$OUT/}" "$OUT/$PHONESKY" "$OUT/$KBD_DEST" "$OUT34/$KBD_DEST")
+for row in "${MEMBERS34[@]}"; do
+  read -r m sha dest <<<"$row"
+  [[ -n "$m" && "$sha" =~ ^[0-9a-f]{64}$ ]] || { echo "ERROR: payload-sdk34.pin: bad member row: $row" >&2; exit 1; }
+  ARTIFACTS+=("$OUT34/${dest:-$m}")
+done
 
 all_present() {
   local f
-  for f in "${ARTIFACTS[@]}"; do [ -s "$OUT/$f" ] || return 1; done
+  for f in "${ARTIFACTS[@]}"; do [ -s "$f" ] || return 1; done
 }
 
 if [ "$(cat "$MARKER" 2>/dev/null)" = "$HASH" ] && all_present; then
@@ -66,8 +79,8 @@ fetch() {
   mv "$dest.part" "$dest"
 }
 
-rm -rf "$OUT" "$MARKER"
-mkdir -p "$CACHE" "$OUT"
+rm -rf "$OUT" "$OUT34" "$MARKER"
+mkdir -p "$CACHE" "$OUT" "$OUT34"
 
 fetch "$MTG11_URL" "$MTG11_SHA" "$CACHE/mtg11.zip"
 for m in "${MTG11_MEMBERS[@]}"; do
@@ -76,13 +89,22 @@ for m in "${MTG11_MEMBERS[@]}"; do
   [ -s "$OUT/$m" ] || { echo "ERROR: android-gapps: $m is not in the MindTheGapps 11 zip" >&2; exit 1; }
 done
 
-# The Play Store alone, out of the MindTheGapps 14 zip, by HTTP range: zipfile seeks to the central
-# directory and reads just the one member. Verified by the extracted APK's own hash below.
-if ! { [ -s "$CACHE/Phonesky.apk" ] && echo "$PHONESKY_SHA  $CACHE/Phonesky.apk" | sha256sum -c --quiet - 2>/dev/null; }; then
-  echo "[novadeck] android-gapps: reading ${PHONESKY##*/} out of ${MTG14_URL##*/} (HTTP range)" >&2
-  python3 - "$MTG14_URL" "$PHONESKY" "$CACHE/Phonesky.apk.part" <<'PY'
-import io, sys, urllib.request, zipfile
-url, member, out = sys.argv[1:4]
+# Members of a remote zip by HTTP range: zipfile seeks to the central directory and reads just the
+# members asked for, so the 430 MB MindTheGapps 14 zip is never downloaded whole. Each lands in
+# CACHE/<zip name>/<member> and is verified by its own sha256 there, every run.
+#   range_members URL "MEMBER SHA256" ...
+range_members() {
+  local url="$1" dir="$CACHE/${1##*/}" want=() row m sha
+  shift
+  for row; do
+    read -r m sha _ <<<"$row"
+    [ -s "$dir/$m" ] && echo "$sha  $dir/$m" | sha256sum -c --quiet - 2>/dev/null || want+=("$m")
+  done
+  if [ "${#want[@]}" -gt 0 ]; then
+    echo "[novadeck] android-gapps: reading ${#want[@]} member(s) out of ${url##*/} (HTTP range)" >&2
+    python3 - "$url" "$dir" "${want[@]}" <<'PY'
+import io, os, sys, urllib.request, zipfile
+url, out, members = sys.argv[1], sys.argv[2], sys.argv[3:]
 
 class Remote(io.RawIOBase):
     def __init__(self, u):
@@ -105,18 +127,36 @@ class Remote(io.RawIOBase):
         return len(d)
 
 z = zipfile.ZipFile(io.BufferedReader(Remote(url), buffer_size=1 << 20))
-with open(out, "wb") as f:
-    f.write(z.read(member))
+for m in members:
+    p = os.path.join(out, m)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p + ".part", "wb") as f:
+        f.write(z.read(m))
+    os.replace(p + ".part", p)
 PY
-  echo "$PHONESKY_SHA  $CACHE/Phonesky.apk.part" | sha256sum -c --quiet - \
-    || { echo "ERROR: android-gapps: sha256 mismatch for the extracted ${PHONESKY##*/}" >&2; rm -f "$CACHE/Phonesky.apk.part"; exit 1; }
-  mv "$CACHE/Phonesky.apk.part" "$CACHE/Phonesky.apk"
-fi
-install -Dm0644 "$CACHE/Phonesky.apk" "$OUT/$PHONESKY"
+  fi
+  for row; do
+    read -r m sha _ <<<"$row"
+    echo "$sha  $dir/$m" | sha256sum -c --quiet - \
+      || { echo "ERROR: android-gapps: sha256 mismatch for $m out of ${url##*/}" >&2; rm -f "$dir/$m"; exit 1; }
+  done
+}
+
+# The Play Store for the SDK-30 set comes out of the MindTheGapps 14 zip too (see payload.pin).
+range_members "$MTG14_URL" "$PHONESKY $PHONESKY_SHA"
+install -Dm0644 "$CACHE/${MTG14_URL##*/}/$PHONESKY" "$OUT/$PHONESKY"
 
 fetch "$KBD_URL" "$KBD_SHA" "$CACHE/keyboard.apk"
 install -Dm0644 "$CACHE/keyboard.apk" "$OUT/$KBD_DEST"
 
+# The SDK-34 set: every member out of payload-sdk34.pin's zip, each to its DEST.
+range_members "$ZIP34_URL" "${MEMBERS34[@]}"
+for row in "${MEMBERS34[@]}"; do
+  read -r m sha dest <<<"$row"
+  install -Dm0644 "$CACHE/${ZIP34_URL##*/}/$m" "$OUT34/${dest:-$m}"
+done
+install -Dm0644 "$CACHE/keyboard.apk" "$OUT34/$KBD_DEST"
+
 all_present || { echo "ERROR: android-gapps: payload incomplete after fetch" >&2; exit 1; }
 printf '%s\n' "$HASH" >"$MARKER"
-echo "[novadeck] android-gapps: ready -> $OUT ($(du -sh "$OUT" | cut -f1))" >&2
+echo "[novadeck] android-gapps: ready -> $OUT ($(du -sh "$OUT" | cut -f1)), $OUT34 ($(du -sh "$OUT34" | cut -f1))" >&2

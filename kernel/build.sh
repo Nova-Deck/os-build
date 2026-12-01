@@ -235,6 +235,10 @@ fi
   #       fragment still merges cleanly, NETFILTER_NETLINK quietly goes back to n, and the only
   #       symptom is netd exiting on a failed NFLogListener 21 times inside a container while
   #       system_server's watchdog kills it — nothing a host-side check would ever notice.
+  #   =y  USERFAULTFD: the Android 14 guest's ART (Lepton 14). Without it ART falls back from its
+  #       mark-compact collector to read-barrier copying and rejects Lepton 14's entire prebuilt
+  #       boot image and system_server odex set (all built for CMC): every Lepton 14 guest runs
+  #       imageless and JIT-only, slow, with nothing failing anywhere a host check would see.
   #   =y  CPU_IDLE + ARM_PSCI_CPUIDLE: without them every core idles in WFI, a battery and heat
   #       cost with no other symptom. defconfig had CPU_IDLE only through ACPI's select.
   #
@@ -271,7 +275,7 @@ fi
               BLK_DEV_DM=y DM_VERITY=y VFAT_FS=y BLK_DEV_LOOP=y \
               ZRAM=y ZRAM_BACKEND_ZSTD=y USER_NS=y FUSE_FS=y \
               ANDROID_BINDER_IPC=y ANDROID_BINDERFS=y \
-              NETFILTER_NETLINK=y NETFILTER_NETLINK_LOG=y XFRM_USER=y \
+              NETFILTER_NETLINK=y NETFILTER_NETLINK_LOG=y XFRM_USER=y USERFAULTFD=y \
               CPU_IDLE=y ARM_PSCI_CPUIDLE=y \
               DRM_MSM=y PCIE_QCOM=y PCI_PWRCTRL_GENERIC=y MMC_SDHCI_MSM=y SCSI_UFSHCD=y \
               ARM_SMMU=y ARM64_4K_PAGES=y SCHED_CLASS_EXT=y DEBUG_INFO_BTF=y \

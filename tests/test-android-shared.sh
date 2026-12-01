@@ -91,6 +91,86 @@ gated="$(awk '/^patch_lepton\(\)/,/^EOF$/' "$RUNTIME" | grep -c 'NOVADECK_ANDROI
     && ok "the Lepton edits that change a container are gated on NOVADECK_ANDROID_* ($gated)" \
     || bad "a Lepton edit is not gated on NOVADECK_ANDROID_* -- it would change Valve's own titles"
 
+# The cgroup edit: an Android 11 guest stays in the service cgroup (--cgroups=disabled); any newer
+# guest takes Lepton's own slice path, which podman refuses alongside --cgroups=disabled. A copy an
+# older novadeck-android patched is upgraded in place, never given a second block.
+H="$TMP/patchhome"; L="$H/.local/share/Steam/steamapps/common/Lepton"
+mkdir -p "$L/liblepton"; : >"$L/lepton"; : >"$L/liblepton/liblepton.sh"; : >"$L/liblepton/properties.sh"
+base='setup_podman_base() {
+    # namespaces
+    podman_cmdline --pid=private --ipc=private --uts=private
+}'
+cgroup_args() {  # SDK -> what the patched function hands podman, on one line
+    ( SDK="$1"; podman_cmdline() { printf '%s ' "$@"; }; android_sdk_version() { echo "$SDK"; }
+      NOVADECK_ANDROID_OVERLAY=x; source "$L/liblepton/mounting.sh"; setup_podman_base )
+}
+check_cgroup_edit() {  # LABEL
+    HOME="$H" bash "$RUNTIME" patch-lepton 2>/dev/null
+    HOME="$H" bash "$RUNTIME" patch-lepton 2>/dev/null      # twice: idempotent
+    local blocks
+    blocks="$(grep -c -- '--cgroups=disabled' "$L/liblepton/mounting.sh")"
+    if [[ $blocks == 1 && "$(cgroup_args 30)" == "--cgroups=disabled --pid"* && "$(cgroup_args 34)" != *cgroups=disabled* ]]; then
+        ok "$1: an SDK-30 guest gets --cgroups=disabled, an SDK-34 guest does not (one block)"
+    else
+        bad "$1: blocks=$blocks, SDK 30 -> '$(cgroup_args 30)', SDK 34 -> '$(cgroup_args 34)'"
+    fi
+}
+printf '%s\n' "$base" >"$L/liblepton/mounting.sh"
+check_cgroup_edit "a stock Lepton"
+printf '%s\n' "$base" | sed 's|^    # namespaces$|    # novadeck-android: stay in the service cgroup\n    if [[ -n "${NOVADECK_ANDROID_OVERLAY:-}" ]]; then\n        podman_cmdline --cgroups=disabled\n    fi\n\n    # namespaces|' \
+    >"$L/liblepton/mounting.sh"
+grep -q 'stay in the service cgroup' "$L/liblepton/mounting.sh" || bad "could not build the old patched copy"
+check_cgroup_edit "a copy patched by the previous novadeck-android"
+
+# Lepton writes the device model into its runtime props on every start: the certified identity's
+# model for the guest's SDK (NOVADECK_ANDROID_MODEL), not a hard-coded Pixel 5. A copy the previous
+# novadeck-android patched is upgraded in place.
+props_base='set_props() {
+    props_echo "ro.product.model=Lepton"
+    props_echo "ro.product.manufacturer=Valve"
+}'
+lepton_props() {  # MODEL -> the two props the patched set_props writes
+    ( props_echo() { printf '%s;' "$1"; }; NOVADECK_ANDROID_PROPS=1 NOVADECK_ANDROID_MODEL="$1"
+      source "$L/liblepton/properties.sh"; set_props )
+}
+printf '%s\n' "$props_base" >"$L/liblepton/properties.sh"; HOME="$H" bash "$RUNTIME" patch-lepton 2>/dev/null
+first="$(lepton_props 'Pixel 8')"
+printf '%s\n' "$props_base" | sed 's|^    props_echo "ro.product.model=Lepton"$|    # novadeck-android: certified identity\n    if [[ -n "${NOVADECK_ANDROID_PROPS:-}" ]]; then\n        props_echo "ro.product.model=Pixel 5"\n        props_echo "ro.product.manufacturer=Google"\n    else\n&|; s|^    props_echo "ro.product.manufacturer=Valve"$|&\n    fi|' \
+    >"$L/liblepton/properties.sh"
+HOME="$H" bash "$RUNTIME" patch-lepton 2>/dev/null
+[[ $first == "ro.product.model=Pixel 8;ro.product.manufacturer=Google;" && "$(lepton_props 'Pixel 8')" == "$first" \
+   && "$(grep -c 'novadeck-android: certified identity' "$L/liblepton/properties.sh")" == 1 ]] \
+    && ok "Lepton's runtime model is the identity's (Pixel 8 on 14), on a stock and an already-patched copy" \
+    || bad "Lepton runtime props: stock '$first', upgraded '$(lepton_props 'Pixel 8')'"
+# DNS on an Android 14 guest: Lepton's generated ipconfig.txt also goes over the tethering module's
+# copy (apexdata), which Lepton 14's bake ships stale; an SDK-30 guest's mounts are Valve's alone.
+cat >>"$L/liblepton/mounting.sh" <<'MOUNTS'
+setup_eth() {
+    DATA_OVERLAY="$(data_mount_path)"
+    mkdir -p "${DATA_OVERLAY}/misc/ethernet"
+    touch "${DATA_OVERLAY}/misc/ethernet/ipconfig.txt"
+    podman_mount_entry "$(prefix)/ipconfig.txt" "/data/misc/ethernet/ipconfig.txt" rw
+}
+MOUNTS
+HOME="$H" bash "$RUNTIME" patch-lepton 2>/dev/null
+ETH=misc/apexdata/com.android.tethering/misc/ethernet/ipconfig.txt
+eth_mounts() {  # SDK -> the /data targets setup_eth mounts
+    ( SDK="$1"; podman_cmdline() { :; }; android_sdk_version() { echo "$SDK"; }
+      podman_mount_entry() { printf '%s ' "$2"; }; prefix() { echo "$TMP/prefix"; }
+      data_mount_path() { echo "$TMP/upper"; }; BAKED_SYSTEM_DATA_DIR="$TMP/bake"
+      NOVADECK_ANDROID_OVERLAY=x; source "$L/liblepton/mounting.sh"; setup_eth )
+}
+rm -rf "$TMP/upper" "$TMP/bake"; mkdir -p "$TMP/bake/${ETH%/*}"; : >"$TMP/bake/$ETH"
+m34="$(eth_mounts 34)"; m30="$(eth_mounts 30)"
+[[ "$m34" == "/data/misc/ethernet/ipconfig.txt /data/$ETH " && "$m30" == "/data/misc/ethernet/ipconfig.txt " ]] \
+    && ok "an SDK-34 guest gets the generated ipconfig.txt over the tethering module's copy too; SDK 30 does not" \
+    || bad "ipconfig mounts: SDK 34 '$m34', SDK 30 '$m30'"
+[[ ! -e "$TMP/upper/$ETH" ]] && ok "a target the bake already has is not created in the container's data" \
+    || bad "the bake's ipconfig.txt was shadowed by a new one in the container's data"
+rm -rf "$TMP/upper" "$TMP/bake"; eth_mounts 34 >/dev/null
+[[ -f "$TMP/upper/$ETH" ]] && ok "a target neither layer has is created before the bind" \
+    || bad "no target for the tethering ipconfig.txt bind"
+
 echo
 echo "user units"
 
@@ -122,10 +202,34 @@ for k in mtg11_sha256 phonesky_sha256 keyboard_sha256; do
     [[ "$(pin_field "$GAPPS_PIN" "$k")" =~ ^[0-9a-f]{64}$ ]] \
         && ok "$k is a sha256" || bad "$k is not a 64-hex sha256"
 done
-# The props spoof presents an Android 11 build; it must only ever go into the guest SDK it names.
-grep -q '\[\[ "\$sdk" == 30 \]\]' "$RUNTIME" && [[ $sdk == 30 ]] \
-    && ok "the Pixel 5 / Android 11 identity is applied to an SDK-30 guest only" \
-    || bad "the identity spoof and the payload SDK disagree"
+# The Android 14 set (Lepton 14): every member verified, out of the same zip the SDK-30 Play Store
+# comes from, and Play services at the SDK-30 set's path, so an 11 -> 14 move keeps its code path.
+P34="$ROOT/packages/android-gapps/payload-sdk34.pin"
+[[ "$(pin_field "$P34" sdk)" == 34 ]] && ok "payload-sdk34.pin is for SDK 34" || bad "payload-sdk34.pin: sdk is not 34"
+rows="$(sed -n 's/^member:[[:space:]]*//p' "$P34")"
+badrows="$(awk 'NF < 2 || NF > 3 || $2 !~ /^[0-9a-f]{64}$/' <<<"$rows")"
+[[ -n $rows && -z $badrows ]] && ok "every SDK-34 member is pinned by sha256 ($(wc -l <<<"$rows") members)" \
+    || bad "payload-sdk34.pin rows without a sha256: $badrows"
+[[ "$(pin_field "$P34" zip_url)" == "$(pin_field "$GAPPS_PIN" mtg14_url)" ]] \
+    && ok "both sets read the same MindTheGapps 14 zip" || bad "payload-sdk34.pin zip_url and payload.pin mtg14_url differ"
+dests="$(awk '{print ($3 != "" ? $3 : $1)}' <<<"$rows")"
+missing=""
+for f in system/product/priv-app/Phonesky/Phonesky.apk \
+         system/product/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk \
+         system/system_ext/priv-app/GoogleServicesFramework/GoogleServicesFramework.apk; do
+    grep -qx "$f" <<<"$dests" || missing+=" $f"
+done
+[[ -z $missing ]] && ok "the SDK-34 set lands at the SDK-30 set's paths (Play services keeps its code path)" \
+    || bad "the SDK-34 set misses:$missing"
+grep -qF 'payload.pin:out payload-sdk34.pin:out-sdk34' "$ASSEMBLE" \
+    && ok "the assembler stages both sets, each under its own sdk<N>" || bad "the assembler does not stage the SDK-34 set"
+grep -qF '"$PIN" "$PIN34"' "$ROOT/packages/android-gapps/build.sh" && grep -qF 'payload-sdk34.pin' "$MAKEFILE" \
+    && ok "an edit to payload-sdk34.pin rebuilds the payload" || bad "payload-sdk34.pin is not an input of the payload build"
+# Each certified identity is a build of the SAME Android release as the guest it goes into.
+ids="$(awk '/^identity\(\) \{/,/^\}/' "$RUNTIME")"
+grep -qE '^ +30\) echo "google/[a-z]+/[a-z]+:11/' <<<"$ids" && grep -qE '^ +34\) echo "google/[a-z]+/[a-z]+:14/' <<<"$ids" \
+    && ok "the certified identities are Android 11's for SDK 30 and Android 14's for SDK 34" \
+    || bad "an identity names another Android release than its SDK's"
 # Staged where only the shared container sees it -- never into the guestos slot.
 grep -q '^shared_root="usr/share/novadeck-android"$' "$ASSEMBLE" \
     && ok "Play is staged under /usr/share/novadeck-android" || bad "the shared payload root moved"
@@ -134,7 +238,7 @@ if grep -rqsl 'Phonesky\|GmsCore\|GoogleServicesFramework' "$ROOT/rootfs/guestos
 else
     ok "nothing Google-owned is in the guestos slot"
 fi
-grep -q '^OVERLAY_ROOT=/usr/share/novadeck-android$' "$RUNTIME" \
+grep -qF 'OVERLAY_ROOT="${NOVADECK_ANDROID_OVERLAY_ROOT:-/usr/share/novadeck-android}"' "$RUNTIME" \
     && ok "the runtime reads the same root the assembler writes" \
     || bad "novadeck-android's OVERLAY_ROOT differs from the assembler's shared_root"
 grep -q 'ANDROID_GAPPS_STAMP) \$(LEPTON_FW_STAMP)' "$MAKEFILE" \
@@ -151,19 +255,25 @@ for k in r8 smali baksmali; do
     [[ "$(pin_field "$FW_PIN" "${k}_url")" == https://* && "$(pin_field "$FW_PIN" "${k}_sha256")" =~ ^[0-9a-f]{64}$ ]] \
         && ok "framework.pin pins $k by url + sha256" || bad "framework.pin: $k is not pinned by url + sha256"
 done
-# The runtime builds only for a guest of the SDK the tools target, read from what build.sh writes.
-grep -qF '"$(guest_sdk)" == "$(cat "${FW_TOOLS}/api"' "$RUNTIME" && grep -qF '>"$OUT/api"' "$FW_BUILD" \
-    && ok "the runtime builds the fix only for the SDK the staged tools target" \
-    || bad "the runtime's SDK gate and build.sh's api file disagree"
+# The runtime builds only for a guest SDK restore-services.py has a service list for, and the
+# tools' dex is built (min-api, build.sh's api) to run on every one of them.
+grep -qF '" $(framework_sdks) " == *" $(guest_sdk) "*' "$RUNTIME" \
+    && grep -qF 'restore-services.py" --sdks' "$RUNTIME" && grep -qF '>"$OUT/api"' "$FW_BUILD" \
+    && ok "the runtime builds the fix only for an SDK restore-services.py covers" \
+    || bad "the runtime's SDK gate does not ask restore-services.py --sdks"
 # The runtime's completeness check counts compile-odex.sh's outputs, plus services.jar itself.
 outs="$(grep -oE -- '--(oat-file|output-vdex|app-image-file)=' "$COMPILE" | wc -l)"
 want="$(grep -oE '\[\[ "\$n" -eq [0-9]+ \]\]' "$RUNTIME" | grep -oE '[0-9]+')"
 [[ -n $want && $want -eq $((outs + 1)) ]] \
     && ok "the runtime expects compile-odex.sh's $outs outputs + services.jar ($want files)" \
     || bad "the runtime expects ${want:-?} files, compile-odex.sh writes $outs + services.jar"
-[[ "$(pin_field "$FW_PIN" api)" == "$sdk" ]] \
-    && ok "the restore targets the same SDK as the Play payload" \
-    || bad "framework.pin api and payload.pin sdk disagree"
+fw_sdks="$(python3 "$RESTORE" --sdks)"; min_api="$(pin_field "$FW_PIN" api)"; missing=""
+for v in $(pin_field "$GAPPS_PIN" sdk) $(pin_field "$ROOT/packages/android-gapps/payload-sdk34.pin" sdk); do
+    [[ " $fw_sdks " == *" $v "* && "$min_api" -le "$v" ]] || missing+=" $v"
+done
+[[ -z $missing ]] \
+    && ok "every Play payload's SDK has a service list and runs the tools (min-api $min_api; $fw_sdks)" \
+    || bad "Play payload SDK(s) without a framework fix:$missing"
 
 # ART_ENV must EXPORT every variable dalvikvm64 needs: a bare newline inside it once ended the
 # export after ANDROID_ART_ROOT, and ART died with no boot class path (seen on a device).
@@ -171,7 +281,9 @@ art_env="$(awk '/^ART_ENV=\x27/{f=1} f{print} f&&/\x27$/{exit}' "$RUNTIME" | sed
 # env by absolute path: ART_ENV exports the guest's PATH, which has no env on the host.
 exported="$(sh -c "${art_env} $(command -v env)" 2>/dev/null)"
 missing=""
-for v in ANDROID_ROOT ANDROID_DATA ANDROID_ART_ROOT ANDROID_I18N_ROOT ANDROID_TZDATA_ROOT BOOTCLASSPATH; do
+# DEX2OATBOOTCLASSPATH too: Android 14's ART aborts without it ("BOOTCLASSPATH and
+# DEX2OATBOOTCLASSPATH must not be empty", in GetDefaultBootImageLocation), Android 11's did not.
+for v in ANDROID_ROOT ANDROID_DATA ANDROID_ART_ROOT ANDROID_I18N_ROOT ANDROID_TZDATA_ROOT BOOTCLASSPATH DEX2OATBOOTCLASSPATH; do
     grep -q "^$v=" <<<"$exported" || missing+=" $v"
 done
 [[ -n $art_env && -z $missing ]] && ok "ART_ENV exports everything the guest's ART needs" \
@@ -190,10 +302,178 @@ grep -qF '"${BASH_SOURCE[0]}" framework-steps' "$RUNTIME" \
     && ok "build_framework runs the steps as their own process (errexit holds)" \
     || bad "build_framework runs the steps in-process, where errexit is ignored under its if"
 
+# The per-image state is keyed on the version AND the guest SDK: Lepton's Android 11 and Android 14
+# images are both called v3.0.3, and the 11 image's framework fix must never reach the 14 guest.
+H="$TMP/keyhome"; LD="$H/.local/share/Steam/steamapps/common/Lepton"; S="$H/.local/share/novadeck-android"
+mkdir -p "$LD/images/rootfs/system" "$LD/images/rootfs/vendor" "$S/framework/lepton-v3.0.3/system" "$S/props-v3.0.3"
+echo v3.0.3 >"$LD/images/version.txt"
+echo 'ro.build.version.sdk=30' >"$LD/images/rootfs/system/build.prop"
+echo 'ro.product.vendor.model=lepton' >"$LD/images/rootfs/vendor/build.prop"
+echo built-before >"$S/framework/lepton-v3.0.3/system/marker"
+dirs="$(HOME="$H" bash "$RUNTIME" overlay-dirs 2>/dev/null)"
+[[ -f "$S/framework/lepton-v3.0.3-sdk30/system/marker" && ! -e "$S/framework/lepton-v3.0.3" ]] \
+    && ok "an existing un-keyed framework fix is kept, renamed to its SDK (30), not rebuilt" \
+    || bad "the existing framework fix was not renamed to lepton-v3.0.3-sdk30"
+[[ " $dirs " == *" $S/framework/lepton-v3.0.3-sdk30 "* && " $dirs " == *" $S/props-v3.0.3-sdk30 "* ]] \
+    && ok "an SDK-30 guest mounts the SDK-30 fix and props" || bad "SDK-30 overlays: $dirs"
+[[ ! -e "$S/props-v3.0.3" ]] && ok "the un-keyed props are dropped (regenerated under the new name)" \
+    || bad "the un-keyed props-v3.0.3 is still there"
+echo 'ro.build.version.sdk=34' >"$LD/images/rootfs/system/build.prop"   # same v3.0.3, now Android 14
+dirs="$(HOME="$H" bash "$RUNTIME" overlay-dirs 2>/dev/null)"
+[[ " $dirs " != *"sdk30"* ]] \
+    && ok "an SDK-34 guest named v3.0.3 gets neither the SDK-30 fix nor the SDK-30 props" \
+    || bad "the SDK-34 guest was handed SDK-30 state: $dirs"
+# The density is every guest's; each guest gets the certified identity of its own Android: the
+# Pixel 5's Android 11 build, the Pixel 8's Android 14 one (AP2A.240805.005, Lepton 14's release).
+P30="$S/props-v3.0.3-sdk30"; P34="$S/props-v3.0.3-sdk34"
+[[ " $dirs " == *" $P34 "* && "$(grep -c '^ro\.sf\.lcd_density=320$' "$P34/vendor/build.prop" 2>/dev/null)" == 1 ]] \
+    && ok "an SDK-34 guest gets the 320 dpi density" || bad "SDK-34 density: dirs=$dirs"
+grep -qx 'ro.build.fingerprint=google/shiba/shiba:14/AP2A.240805.005/12025142:user/release-keys' "$P34/system/build.prop" \
+    && grep -qx 'ro.product.vendor.model=Pixel 8' "$P34/vendor/build.prop" \
+    && ! grep -q 'Pixel 5\|redfin' "$P34/system/build.prop" "$P34/vendor/build.prop" \
+    && ok "an SDK-34 guest presents the Pixel 8's Android 14 build, not the Pixel 5's" \
+    || bad "SDK-34 identity: $(grep -h 'fingerprint\|model' "$P34/system/build.prop" "$P34/vendor/build.prop" 2>&1 | paste -sd' ')"
+grep -q '^ro\.product\.vendor\.model=Pixel 5$' "$P30/vendor/build.prop" \
+    && [[ "$(grep -c '^ro\.sf\.lcd_density=320$' "$P30/vendor/build.prop")" == 1 ]] \
+    && ok "an SDK-30 guest keeps both the identity and the density" || bad "the SDK-30 props lost the identity or the density"
+# The Android 11 set is byte-for-byte what the committed runtime generates, so a container that
+# checked in as that Pixel 5 sees no change (only .rev, the regeneration marker, moves).
+HB="$TMP/byte"; LB="$HB/.local/share/Steam/steamapps/common/Lepton/images"
+mkdir -p "$LB/rootfs/system/product" "$LB/rootfs/vendor"; echo v3.0.3 >"$LB/version.txt"
+printf '%s\n' 'ro.build.version.sdk=30' 'ro.build.fingerprint=Valve/lepton/lepton:11/RQ3A/eng:userdebug/test-keys' \
+    'ro.build.tags=test-keys' 'ro.product.system.brand=Valve' 'ro.product.system.model=Lepton' \
+    'ro.build.version.incremental=eng.1' 'ro.build.description=lepton-userdebug' 'ro.build.version.security_patch=2021-01-01' \
+    >"$LB/rootfs/system/build.prop"
+printf '%s\n' 'ro.product.product.name=lepton' >"$LB/rootfs/system/product/build.prop"
+printf '%s\n' 'ro.product.vendor.manufacturer=Valve' 'ro.product.vendor.device=lepton' >"$LB/rootfs/vendor/build.prop"
+git -C "$ROOT" show HEAD:rootfs/overlay/usr/bin/novadeck-android >"$TMP/runtime.head"
+HOME="$HB" bash "$TMP/runtime.head" overlay-dirs >/dev/null 2>&1; mv "$HB/.local/share/novadeck-android" "$TMP/byte.head"
+HOME="$HB" bash "$RUNTIME" overlay-dirs >/dev/null 2>&1
+diff -r -x .rev "$TMP/byte.head/props-v3.0.3-sdk30" "$HB/.local/share/novadeck-android/props-v3.0.3-sdk30" >/dev/null \
+    && ok "the Android 11 identity is byte-for-byte the committed one" \
+    || bad "the SDK-30 props changed: $(diff -r -x .rev "$TMP/byte.head/props-v3.0.3-sdk30" "$HB/.local/share/novadeck-android/props-v3.0.3-sdk30" | head -4 | paste -sd' ')"
+rm -rf "$P34"; echo 'ro.sf.lcd_density=180' >>"$LD/images/rootfs/vendor/build.prop"   # an image that sets its own
+HOME="$H" bash "$RUNTIME" overlay-dirs >/dev/null 2>&1
+[[ "$(grep -c '^ro\.sf\.lcd_density=' "$P34/vendor/build.prop")" == 1 ]] && grep -qx 'ro.sf.lcd_density=320' "$P34/vendor/build.prop" \
+    && ok "an image's own density line is replaced, not followed (the first ro. value wins)" \
+    || bad "density lines: $(grep '^ro\.sf\.lcd_density=' "$P34/vendor/build.prop" | paste -sd' ')"
+sed -i '/^ro\.sf\.lcd_density=/d' "$LD/images/rootfs/vendor/build.prop"
+rm -rf "$S/framework"; mkdir -p "$S/framework"; echo log >"$S/framework/lepton-v3.0.3.failed"
+HOME="$H" bash "$RUNTIME" overlay-dirs >/dev/null 2>&1
+[[ -f "$S/framework/lepton-v3.0.3-sdk30.failed" && ! -e "$S/framework/lepton-v3.0.3.failed" ]] \
+    && ok "an un-keyed failed build stays failed, under its SDK-30 name" \
+    || bad "lepton-v3.0.3.failed was not renamed to lepton-v3.0.3-sdk30.failed"
+
+echo
+echo "which Lepton"
+# Lepton (3029110, Android 11) and Lepton 14 (5181730, Android 14) are separate Steam apps. Lepton 14
+# is picked only with a Play payload for its SDK in this build -- that first start is what moves the
+# container to it -- and a container that booted on 14 never goes back: 11 cannot read its /data.
+H="$TMP/pickhome"; C="$H/.local/share/Steam/steamapps/common"; S="$H/.local/share/novadeck-android"
+P="$TMP/payload"
+fake_lepton() {  # DIR SDK
+    mkdir -p "$1/images/rootfs/system"; printf '#!/bin/sh\n' >"$1/lepton"; chmod +x "$1/lepton"
+    echo v3.0.3 >"$1/images/version.txt"; echo "ro.build.version.sdk=$2" >"$1/images/rootfs/system/build.prop"
+}
+pick() { HOME="$H" NOVADECK_ANDROID_OVERLAY_ROOT="$P" bash "$RUNTIME" which-lepton 2>/dev/null; }
+fake_lepton "$C/Lepton" 30; mkdir -p "$P/sdk30"
+[[ "$(pick)" == "3029110 $C/Lepton" ]] && ok "Lepton alone: Lepton (3029110)" || bad "Lepton alone picked: $(pick)"
+fake_lepton "$C/Lepton 14" 34
+[[ "$(pick)" == "3029110 $C/Lepton" ]] \
+    && ok "Lepton 14 installed but no SDK-34 Play in this build: still Lepton (3029110)" \
+    || bad "no SDK-34 payload, yet picked: $(pick)"
+mkdir -p "$P/sdk34"
+[[ "$(pick)" == "5181730 $C/Lepton 14" ]] \
+    && ok "Lepton 14 installed and SDK-34 Play in this build: Lepton 14 (5181730)" \
+    || bad "with an SDK-34 payload picked: $(pick)"
+rm -rf "$P/sdk34" "$C/Lepton 14"; mkdir -p "$S"; echo 34 >"$S/data-sdk"
+[[ "$(pick)" == "5181730 $C/Lepton 14" ]] \
+    && ok "a container that booted on Android 14 stays on Lepton 14, even uninstalled or without its payload" \
+    || bad "a 14 container was moved back: $(pick)"
+rm -rf "$C"; echo 30 >"$S/data-sdk"
+[[ "$(pick)" == "3029110 $C/Lepton" ]] && ok "nothing installed and no SDK-34 Play in this build: Lepton (3029110) is the one to install" \
+    || bad "nothing installed picked: $(pick)"
+# With SDK-34 Play in the build, Lepton 14 is the one to use whether or not Steam has it yet --
+# ensure_lepton installs it, for a container moving from Lepton (data-sdk 30) and a new one alike.
+mkdir -p "$P/sdk34"; fake_lepton "$C/Lepton" 30
+[[ "$(pick)" == "5181730 $C/Lepton 14" ]] \
+    && ok "an Android 11 container with SDK-34 Play in the build moves to Lepton 14, not yet installed" \
+    || bad "not-installed Lepton 14 with an SDK-34 payload picked: $(pick)"
+rm -rf "$C" "$S/data-sdk"
+[[ "$(pick)" == "5181730 $C/Lepton 14" ]] && ok "a new container with SDK-34 Play in the build starts on Lepton 14" \
+    || bad "a new container picked: $(pick)"
+rm -rf "$P/sdk34"; echo 30 >"$S/data-sdk"
+# An existing container never recorded: only Lepton (Android 11) could have booted it.
+rm -f "$S/data-sdk"; mkdir -p "$S/data/baked/data_overlay/system"
+[[ "$(HOME="$H" bash "$RUNTIME" data-sdk 2>/dev/null)" == 30 ]] \
+    && ok "a container from before data-sdk counts as booted on Android 11" || bad "unrecorded data-sdk: '$(HOME="$H" bash "$RUNTIME" data-sdk 2>/dev/null)'"
+rm -rf "$S/data"
+[[ -z "$(HOME="$H" bash "$RUNTIME" data-sdk 2>/dev/null)" ]] \
+    && ok "an empty container has booted on nothing yet" || bad "an empty container reports an SDK"
+# The move, run for real on a fake tree: Lepton 11 (with its bake) and Lepton 14 installed, a Play
+# payload for 14. The old bake comes in, the container's own files stay, and nothing else is written:
+# no backup (a move works or it does not; a backup the user cannot bring back is only space).
+H="$TMP/mighome"; C="$H/.local/share/Steam/steamapps/common"; S="$H/.local/share/novadeck-android"
+fake_lepton "$C/Lepton" 30; fake_lepton "$C/Lepton 14" 34; mkdir -p "$P/sdk34" "$C/Lepton/sysbake/system/users"
+echo old11 >"$C/Lepton/sysbake/system/users/userlist.xml"
+mkdir -p "$S/data/baked/data_overlay/system/users" "$S/data/baked/app_workdir/work" "$S/data/external"
+echo mine >"$S/data/baked/data_overlay/system/users/0.xml"; chmod 000 "$S/data/baked/app_workdir/work"
+out="$(HOME="$H" NOVADECK_ANDROID_OVERLAY_ROOT="$P" \
+    NOVADECK_ANDROID_FLATTEN="$ROOT/rootfs/overlay/usr/lib/novadeck/android-flatten-data" \
+    bash "$RUNTIME" migrate-data 2>&1)"; rc=$?
+[[ $rc == 0 && "$(cat "$S/data/baked/data_overlay/system/users/userlist.xml" 2>/dev/null)" == old11 \
+   && "$(cat "$S/data/baked/data_overlay/system/users/0.xml")" == mine ]] \
+    && ok "a move brings the old bake's userlist.xml in and keeps the container's 0.xml" \
+    || bad "migrate-data rc=$rc: $out"
+[[ -z "$(find "$S" -maxdepth 1 -newer "$C/Lepton/sysbake/system/users/userlist.xml" ! -name data ! -path "$S")" ]] \
+    && ok "a move writes nothing beside the container's data (no backup)" \
+    || bad "migrate-data wrote: $(find "$S" -maxdepth 1 -newer "$C/Lepton/sysbake/system/users/userlist.xml" ! -name data ! -path "$S")"
+chmod -R u+rwX "$S"; rm -rf "$H" "$P/sdk34"
+grep -qE 'backup|rollback|migrate\.failed' <(grep -v '^#' "$RUNTIME") \
+    && bad "the runtime still carries a backup, rollback or migrate.failed" \
+    || ok "no backup, rollback or migrate.failed left in the runtime"
+grep -qF 'echo "$sdk" >"${SYS}/data-sdk"' "$RUNTIME" \
+    && ok "a finished boot records the SDK the shared /data now belongs to" \
+    || bad "nothing records which SDK the shared /data booted on"
+
+# Moving a container to a newer Android: the old Lepton's bake (the /data overlay's lower dir) is
+# copied into the container's own layer first, so the new Android boots over the WHOLE old /data and
+# runs its real upgrade -- with Lepton 14's bake as the lower dir instead, its users/userlist.xml (14's
+# version) hid 11's, the user upgrade never ran and Play services crash-looped.
+FLAT="$ROOT/rootfs/overlay/usr/lib/novadeck/android-flatten-data"
+lo="$TMP/flat/lower"; up="$TMP/flat/upper"
+mkdir -p "$lo/system/users" "$lo/misc/opq" "$lo/media" "$lo/new/sub" "$up/system/users" "$up/misc/opq" "$up/media"
+echo old11 >"$lo/system/users/userlist.xml"; echo bake0 >"$lo/system/users/0.xml"; echo mine0 >"$up/system/users/0.xml"
+echo gone >"$lo/system/deleted.txt"; mknod "$up/system/deleted.txt" c 0 0
+echo hidden >"$lo/misc/opq/x"; python3 -c "import os,sys; os.setxattr(sys.argv[1], 'user.overlay.opaque', b'y')" "$up/misc/opq"
+echo deep >"$lo/new/sub/f"; chmod 0751 "$lo/new"; ln -s ../system "$lo/new/link"
+echo m >"$lo/media/m"; chmod 0550 "$up/media"
+python3 -c "import os,sys; os.setxattr(sys.argv[1], 'user.lepton', b'kept')" "$lo/system/users/userlist.xml"
+python3 "$FLAT" "$lo" "$up" && cp -a "$up" "$TMP/flat/once" && python3 "$FLAT" "$lo" "$up"
+[[ "$(cat "$up/system/users/userlist.xml")" == old11 && "$(cat "$up/system/users/0.xml")" == mine0 ]] \
+    && ok "flatten: the old bake's files come in, the container's own are never overwritten" \
+    || bad "flatten: userlist.xml='$(cat "$up/system/users/userlist.xml" 2>&1)' 0.xml='$(cat "$up/system/users/0.xml")'"
+[[ -c "$up/system/deleted.txt" && ! -e "$up/misc/opq/x" ]] \
+    && ok "flatten: a whiteout stays deleted, an opaque directory gets nothing from below" \
+    || bad "flatten brought back something the container had deleted or hidden"
+[[ "$(cat "$up/new/sub/f")" == deep && "$(stat -c %a "$up/new")" == 751 && "$(readlink "$up/new/link")" == ../system ]] \
+    && ok "flatten: missing directories come with their modes, symlinks as symlinks" \
+    || bad "flatten: new/ mode $(stat -c %a "$up/new" 2>&1), link '$(readlink "$up/new/link")'"
+[[ "$(cat "$up/media/m")" == m && "$(stat -c %a "$up/media")" == 550 ]] \
+    && ok "flatten: a read-only directory of the container's gets the files, and keeps its mode" \
+    || bad "flatten: media/m or media's mode (now $(stat -c %a "$up/media"))"
+[[ "$(python3 -c "import os,sys; print(os.getxattr(sys.argv[1], 'user.lepton').decode())" "$up/system/users/userlist.xml" 2>&1)" == kept ]] \
+    && ok "flatten: the bake's xattrs come with its files" || bad "flatten dropped the bake's xattrs"
+diff -r --no-dereference "$TMP/flat/once" "$up" >/dev/null && ok "flatten: a second run changes nothing" \
+    || bad "flatten is not idempotent"
+chmod -R u+w "$TMP/flat"   # the read-only media/ above, so the EXIT trap can remove it
+
 # restore-services.py inserts before the one anchor, exactly once, and a second run changes nothing.
 cat >"$TMP/SystemServer.smali" <<'SMALI'
 .method private startOtherServices()V
     const-string v0, "AppServiceManager"
+
+    iget-object v0, v2, Lcom/android/server/SystemServer;->mSystemServiceManager:Lcom/android/server/SystemServiceManager;
 .end method
 SMALI
 python3 "$RESTORE" "$TMP/SystemServer.smali" && cp "$TMP/SystemServer.smali" "$TMP/once.smali" \
@@ -214,6 +494,59 @@ auth="$(grep -n 'biometrics/AuthService;$' "$TMP/once.smali" | head -n1 | cut -d
 [[ -n $bio && -n $auth && $bio -lt $auth ]] \
     && ok "BiometricService starts before AuthService" \
     || bad "AuthService starts before BiometricService -- it binds to it and fails"
+
+# Android 14 (Lepton 14): its own list, `this` read from the anchor's next mSystemServiceManager load
+# (v14 there), and nothing Android 14 already starts (BiometricService) or no longer has.
+cat >"$TMP/ss34.smali" <<'SMALI'
+.method public final startOtherServices(Lcom/android/server/utils/TimingsTraceAndSlog;)V
+    const-string v0, "AppServiceManager"
+
+    invoke-virtual {v13, v0}, Lcom/android/server/utils/TimingsTraceAndSlog;->traceBegin(Ljava/lang/String;)V
+
+    iget-object v0, v14, Lcom/android/server/SystemServer;->mSystemServiceManager:Lcom/android/server/SystemServiceManager;
+.end method
+SMALI
+python3 "$RESTORE" "$TMP/ss34.smali" 34
+want=""; for svc in AuthService CrossProfileAppsService LocaleManagerService PeopleService; do
+    grep -q "const-class v1, L.*/$svc;" "$TMP/ss34.smali" || want+=" $svc"
+done
+unwanted=""; for svc in BiometricService ClipboardService RestrictionsManagerService NsdService HardwarePropertiesManagerService; do
+    grep -q "$svc" "$TMP/ss34.smali" && unwanted+=" $svc"
+done
+[[ -z $want && -z $unwanted ]] && ok "SDK 34 restores Auth, CrossProfileApps, LocaleManager and People only" \
+    || bad "SDK 34: missing:${want:- none}; unwanted:${unwanted:- none}"
+[[ "$(grep -c 'iget-object v0, v14, Lcom/android/server/SystemServer;->mSystemServiceManager' "$TMP/ss34.smali")" -eq 5 ]] \
+    && ! grep -q 'iget-object v0, v2,' "$TMP/ss34.smali" \
+    && ok "SDK 34 reads SystemServer through its own register (v14), not Android 11's v2" \
+    || bad "SDK 34 used the wrong register for this"
+# The host decides when the screen sleeps: Android's own timeout and screensaver would black the
+# shared window out after a minute (Android 14's defaults; the guest runs on "battery"), and an app
+# brought forward wakes Android first.
+grep -qF "settings put system screen_off_timeout 2147483647; settings put secure screensaver_enabled 0" "$RUNTIME" \
+    && grep -qF "settings put secure screensaver_activate_on_dock 0; settings put secure screensaver_activate_on_sleep 0" "$RUNTIME" \
+    && ok "Android's display timeout and screensaver are off in the shared container" \
+    || bad "the shared container keeps Android's display timeout or screensaver"
+# Android 14 leaves /data/media at 0550, and Lepton relinks media/0 with an rm on every start: the
+# owner's write bit is put back before each Lepton start (start_android runs twice when the
+# framework fix is built), or every start after the first one on 14 fails.
+sa="$(awk '/^start_android\(\) \{/,/^\}/' "$RUNTIME")"
+chm="$(grep -n 'chmod u+w "${SYS}/data/baked/data_overlay/media"' <<<"$sa" | cut -d: -f1)"
+lep="$(grep -n '"$LEPTON" waitforexitandrun' <<<"$sa" | cut -d: -f1)"
+[[ -n $chm && -n $lep && $chm -lt $lep ]] \
+    && ok "every Lepton start first gives /data/media its owner's write bit back (Android 14 leaves 0550)" \
+    || bad "start_android runs Lepton on a /data/media Android 14 left read-only"
+grep -qF 'input keyevent KEYCODE_WAKEUP; appops set $pkg REQUEST_INSTALL_PACKAGES allow; am start -n $comp' "$RUNTIME" \
+    && ok "an app brought forward wakes Android first" || bad "cmd_run opens an app on a sleeping Android"
+if python3 "$RESTORE" "$TMP/ss34.smali" 99 2>/dev/null; then bad "an SDK without a list was accepted"
+else ok "an SDK with no service list is refused"; fi
+# compile-odex.sh is Android 11's (ethernet-service.jar, the dalvik-cache apex jars); any other
+# guest gets the patched jar alone, before it runs.
+steps="$(awk '/^framework_steps\(\) \{/,/^\}/' "$RUNTIME")"
+jar_only="$(awk '/if \[\[ "\$api" != 30 \]\]; then/,/return 0/' <<<"$steps")"
+[[ -n $jar_only && $jar_only == *'install -Dm0644 "$work/services.jar" "$out/system/framework/services.jar"'* ]] \
+    && [[ "$(grep -n 'api" != 30' <<<"$steps" | cut -d: -f1)" -lt "$(grep -n 'compile-odex.sh' <<<"$steps" | head -1 | cut -d: -f1)" ]] \
+    && ok "a non-SDK-30 guest gets the patched services.jar alone, before compile-odex.sh" \
+    || bad "the framework steps run Android 11's compile-odex.sh for every SDK"
 
 # repack-jar.py keeps every entry STORED and 4-byte aligned (ART mmaps dex in place).
 python3 - "$TMP" <<'PY'

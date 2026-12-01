@@ -121,11 +121,17 @@ patch_lepton() {
   python3 - "${LEPTON_DIR}" <<'EOF'
 import sys, pathlib
 root = pathlib.Path(sys.argv[1])
-def patch(name, old, new):
+# was: earlier versions of this edit, which a copy patched by an older novadeck-android carries.
+# Checked before old, since each contains old's text and would otherwise get a second block.
+def patch(name, old, new, was=()):
     f = root / name
     s = f.read_text()
     if new in s:
         return
+    for w in was:
+        if w in s:
+            f.write_text(s.replace(w, new, 1))
+            return
     if old not in s:
         print(f"novadeck-android: WARN {name} changed upstream, edit skipped", file=sys.stderr)
         return
@@ -174,18 +180,27 @@ patch("liblepton/mounting.sh",
       '    fi\n\n'
       '    # By default, we do not allow writes to msg\n')
 
-# Keep the container in this service's cgroup, as Lepton did before 3.0.5: gamescope patch 0023
-# finds the Android window's owner by "novadeck-android.service" in its client's cgroup, and a
-# libpod scope hides it, so the window is never shown.
+# An Android 11 guest: keep the container in this service's cgroup, as Lepton did before 3.0.5.
+# gamescope patch 0023 finds the Android window's owner by "novadeck-android.service" in its
+# client's cgroup, and a libpod scope hides it, so the window is never shown. Any newer guest takes
+# Lepton's own path instead: it puts the container under lepton-<context>.slice and hands the guest
+# that cgroup as a writable /sys/fs/cgroup, which Android 14 manages itself, and podman refuses a
+# cgroup parent with --cgroups=disabled. 0023 matches this container's slice for that case.
 patch("liblepton/mounting.sh",
       '    # namespaces\n'
       '    podman_cmdline --pid=private --ipc=private --uts=private\n',
-      '    # novadeck-android: stay in the service cgroup\n'
-      '    if [[ -n "${NOVADECK_ANDROID_OVERLAY:-}" ]]; then\n'
+      '    # novadeck-android: an Android 11 guest stays in the service cgroup\n'
+      '    if [[ -n "${NOVADECK_ANDROID_OVERLAY:-}" && "$(android_sdk_version)" == "30" ]]; then\n'
       '        podman_cmdline --cgroups=disabled\n'
       '    fi\n\n'
       '    # namespaces\n'
-      '    podman_cmdline --pid=private --ipc=private --uts=private\n')
+      '    podman_cmdline --pid=private --ipc=private --uts=private\n',
+      was=('    # novadeck-android: stay in the service cgroup\n'
+           '    if [[ -n "${NOVADECK_ANDROID_OVERLAY:-}" ]]; then\n'
+           '        podman_cmdline --cgroups=disabled\n'
+           '    fi\n\n'
+           '    # namespaces\n'
+           '    podman_cmdline --pid=private --ipc=private --uts=private\n',))
 
 # The extra rootfs overlays, walked the same way as Lepton's own guestos slot.
 patch("liblepton/mounting.sh",
@@ -941,5 +956,6 @@ case "${1:-}" in
   framework-steps) framework_steps "$2" "$3" ;;  # internal: build_framework's worker
   overlay-dirs) adopt_unkeyed_state; overlay_dirs ;;  # internal: what a start would mount (tests, diagnosis)
   which-lepton) echo "$LEPTON_APPID $LEPTON_DIR" ;;   # internal: the Lepton a start would use
+  patch-lepton) patch_lepton ;;                       # internal: apply the Lepton edits (tests)
   *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

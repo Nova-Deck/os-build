@@ -91,6 +91,37 @@ gated="$(awk '/^patch_lepton\(\)/,/^EOF$/' "$RUNTIME" | grep -c 'NOVADECK_ANDROI
     && ok "the Lepton edits that change a container are gated on NOVADECK_ANDROID_* ($gated)" \
     || bad "a Lepton edit is not gated on NOVADECK_ANDROID_* -- it would change Valve's own titles"
 
+# The cgroup edit: an Android 11 guest stays in the service cgroup (--cgroups=disabled); any newer
+# guest takes Lepton's own slice path, which podman refuses alongside --cgroups=disabled. A copy an
+# older novadeck-android patched is upgraded in place, never given a second block.
+H="$TMP/patchhome"; L="$H/.local/share/Steam/steamapps/common/Lepton"
+mkdir -p "$L/liblepton"; : >"$L/lepton"; : >"$L/liblepton/liblepton.sh"; : >"$L/liblepton/properties.sh"
+base='setup_podman_base() {
+    # namespaces
+    podman_cmdline --pid=private --ipc=private --uts=private
+}'
+cgroup_args() {  # SDK -> what the patched function hands podman, on one line
+    ( SDK="$1"; podman_cmdline() { printf '%s ' "$@"; }; android_sdk_version() { echo "$SDK"; }
+      NOVADECK_ANDROID_OVERLAY=x; source "$L/liblepton/mounting.sh"; setup_podman_base )
+}
+check_cgroup_edit() {  # LABEL
+    HOME="$H" bash "$RUNTIME" patch-lepton 2>/dev/null
+    HOME="$H" bash "$RUNTIME" patch-lepton 2>/dev/null      # twice: idempotent
+    local blocks
+    blocks="$(grep -c -- '--cgroups=disabled' "$L/liblepton/mounting.sh")"
+    if [[ $blocks == 1 && "$(cgroup_args 30)" == "--cgroups=disabled --pid"* && "$(cgroup_args 34)" != *cgroups=disabled* ]]; then
+        ok "$1: an SDK-30 guest gets --cgroups=disabled, an SDK-34 guest does not (one block)"
+    else
+        bad "$1: blocks=$blocks, SDK 30 -> '$(cgroup_args 30)', SDK 34 -> '$(cgroup_args 34)'"
+    fi
+}
+printf '%s\n' "$base" >"$L/liblepton/mounting.sh"
+check_cgroup_edit "a stock Lepton"
+printf '%s\n' "$base" | sed 's|^    # namespaces$|    # novadeck-android: stay in the service cgroup\n    if [[ -n "${NOVADECK_ANDROID_OVERLAY:-}" ]]; then\n        podman_cmdline --cgroups=disabled\n    fi\n\n    # namespaces|' \
+    >"$L/liblepton/mounting.sh"
+grep -q 'stay in the service cgroup' "$L/liblepton/mounting.sh" || bad "could not build the old patched copy"
+check_cgroup_edit "a copy patched by the previous novadeck-android"
+
 echo
 echo "user units"
 

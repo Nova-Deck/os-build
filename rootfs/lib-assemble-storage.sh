@@ -545,21 +545,25 @@ chown -R 0:0 "$stage/$android_slot"
 # REQUIRED, like the payloads above: the Makefile orders both fetches before this runs, and a Play
 # Store title that opens onto a guest with no Play in it would be the quiet failure.
 shared_root="usr/share/novadeck-android"
-gapps_payload="$ROOT/work/android-gapps/out"
-gapps_sdk="$(sed -n 's/^sdk:[[:space:]]*//p' "$ROOT/packages/android-gapps/payload.pin" | head -1)"
-[[ "$gapps_sdk" =~ ^[0-9]+$ ]] \
-  || { echo "ERROR: packages/android-gapps/payload.pin has no numeric sdk:" >&2; exit 1; }
-for f in system/product/priv-app/Phonesky/Phonesky.apk \
-         system/product/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk \
-         system/system_ext/priv-app/GoogleServicesFramework/GoogleServicesFramework.apk \
-         system/product/app/SimpleKeyboard/SimpleKeyboard.apk; do
-  [ -s "$gapps_payload/$f" ] \
-    || { echo "ERROR: android-gapps payload incomplete: missing $f (make android-gapps)" >&2; exit 1; }
+# One set per guest SDK: payload.pin (Android 11) -> out/, payload-sdk34.pin (Android 14) -> out-sdk34/.
+for gapps in payload.pin:out payload-sdk34.pin:out-sdk34; do
+  gapps_pin="$ROOT/packages/android-gapps/${gapps%%:*}"
+  gapps_payload="$ROOT/work/android-gapps/${gapps#*:}"
+  gapps_sdk="$(sed -n 's/^sdk:[[:space:]]*//p' "$gapps_pin" | head -1)"
+  [[ "$gapps_sdk" =~ ^[0-9]+$ ]] \
+    || { echo "ERROR: packages/android-gapps/${gapps%%:*} has no numeric sdk:" >&2; exit 1; }
+  for f in system/product/priv-app/Phonesky/Phonesky.apk \
+           system/product/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk \
+           system/system_ext/priv-app/GoogleServicesFramework/GoogleServicesFramework.apk \
+           system/product/app/SimpleKeyboard/SimpleKeyboard.apk; do
+    [ -s "$gapps_payload/$f" ] \
+      || { echo "ERROR: android-gapps payload incomplete: missing ${gapps#*:}/$f (make android-gapps)" >&2; exit 1; }
+  done
+  echo "  staging Google Play for the shared Android container (/$shared_root/sdk$gapps_sdk)"
+  mkdir -p "$stage/$shared_root/sdk$gapps_sdk"
+  cp -a "$gapps_payload/system" "$stage/$shared_root/sdk$gapps_sdk/"
+  cp -a "$ROOT/rootfs/android-shared/." "$stage/$shared_root/sdk$gapps_sdk/"
 done
-echo "  staging Google Play for the shared Android container (/$shared_root/sdk$gapps_sdk)"
-mkdir -p "$stage/$shared_root/sdk$gapps_sdk"
-cp -a "$gapps_payload/system" "$stage/$shared_root/sdk$gapps_sdk/"
-cp -a "$ROOT/rootfs/android-shared/." "$stage/$shared_root/sdk$gapps_sdk/"
 fw_tools="usr/lib/novadeck/android-framework"
 for f in smali.dex.jar baksmali.dex.jar api; do
   [ -s "$ROOT/work/lepton-framework/out/$f" ] \

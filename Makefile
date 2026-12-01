@@ -374,7 +374,8 @@ FOSSILIZE_SRC   := packages/fossilize-android/build.sh \
 # no x86 runner and no CI job of their own -- the image build job runs them like any other stamp.
 # Kept out of the guestos slot on purpose: Valve's own Android titles never see them.
 ANDROID_GAPPS_STAMP := work/.android-gapps.stamp
-ANDROID_GAPPS_SRC   := packages/android-gapps/build.sh packages/android-gapps/payload.pin
+ANDROID_GAPPS_SRC   := packages/android-gapps/build.sh packages/android-gapps/payload.pin \
+                       packages/android-gapps/payload-sdk34.pin
 LEPTON_FW_STAMP     := work/.lepton-framework.stamp
 # The three scripts are staged straight from the package dir; listing them here is what makes an
 # edit to one reach the rootfs.

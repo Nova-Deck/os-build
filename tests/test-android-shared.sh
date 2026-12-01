@@ -122,6 +122,29 @@ for k in mtg11_sha256 phonesky_sha256 keyboard_sha256; do
     [[ "$(pin_field "$GAPPS_PIN" "$k")" =~ ^[0-9a-f]{64}$ ]] \
         && ok "$k is a sha256" || bad "$k is not a 64-hex sha256"
 done
+# The Android 14 set (Lepton 14): every member verified, out of the same zip the SDK-30 Play Store
+# comes from, and Play services at the SDK-30 set's path, so an 11 -> 14 move keeps its code path.
+P34="$ROOT/packages/android-gapps/payload-sdk34.pin"
+[[ "$(pin_field "$P34" sdk)" == 34 ]] && ok "payload-sdk34.pin is for SDK 34" || bad "payload-sdk34.pin: sdk is not 34"
+rows="$(sed -n 's/^member:[[:space:]]*//p' "$P34")"
+badrows="$(awk 'NF < 2 || NF > 3 || $2 !~ /^[0-9a-f]{64}$/' <<<"$rows")"
+[[ -n $rows && -z $badrows ]] && ok "every SDK-34 member is pinned by sha256 ($(wc -l <<<"$rows") members)" \
+    || bad "payload-sdk34.pin rows without a sha256: $badrows"
+[[ "$(pin_field "$P34" zip_url)" == "$(pin_field "$GAPPS_PIN" mtg14_url)" ]] \
+    && ok "both sets read the same MindTheGapps 14 zip" || bad "payload-sdk34.pin zip_url and payload.pin mtg14_url differ"
+dests="$(awk '{print ($3 != "" ? $3 : $1)}' <<<"$rows")"
+missing=""
+for f in system/product/priv-app/Phonesky/Phonesky.apk \
+         system/product/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk \
+         system/system_ext/priv-app/GoogleServicesFramework/GoogleServicesFramework.apk; do
+    grep -qx "$f" <<<"$dests" || missing+=" $f"
+done
+[[ -z $missing ]] && ok "the SDK-34 set lands at the SDK-30 set's paths (Play services keeps its code path)" \
+    || bad "the SDK-34 set misses:$missing"
+grep -qF 'payload.pin:out payload-sdk34.pin:out-sdk34' "$ASSEMBLE" \
+    && ok "the assembler stages both sets, each under its own sdk<N>" || bad "the assembler does not stage the SDK-34 set"
+grep -qF '"$PIN" "$PIN34"' "$ROOT/packages/android-gapps/build.sh" && grep -qF 'payload-sdk34.pin' "$MAKEFILE" \
+    && ok "an edit to payload-sdk34.pin rebuilds the payload" || bad "payload-sdk34.pin is not an input of the payload build"
 # The props spoof presents an Android 11 build; it must only ever go into the guest SDK it names.
 grep -q '\[\[ "\$sdk" == 30 \]\]' "$RUNTIME" && [[ $sdk == 30 ]] \
     && ok "the Pixel 5 / Android 11 identity is applied to an SDK-30 guest only" \

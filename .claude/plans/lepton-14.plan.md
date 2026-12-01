@@ -28,7 +28,7 @@ step 6 (the migration) is the real risk.
 2. **Pick the Lepton.** (done) Lepton 14 when it is installed AND this build carries a Play payload for its
    SDK; otherwise `3029110` (and the first Play start still installs `3029110`). Until step 3 ships a
    `sdk34` payload, nothing changes on any device.
-3. **A Play payload for SDK 34**: MindTheGapps 14 arm64, sha256-pinned, staged as `sdk34/` (keyboard
+3. **A Play payload for SDK 34** (done): MindTheGapps 14 arm64, sha256-pinned, staged as `sdk34/` (keyboard
    and pad layout as for `sdk30`).
 4. **An Android 14 identity**: a certified Android 14 build fingerprint for the props; props generated
    per SDK. Measure what Google needs on HW before choosing.

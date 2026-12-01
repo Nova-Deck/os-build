@@ -1,0 +1,22 @@
+# Google Play for an Android 14 (SDK 34) guest: Lepton 14, Steam app 5181730. The same set as
+# payload.pin's Android 11 one -- Play services, the Services Framework, the Play Store and the
+# privileged-permission / sysconfig files that let them run as system apps -- all read out of the
+# MindTheGapps 14 zip by HTTP range (the zip is 430 MB, these members 213 MB), each verified by the
+# sha256 of the extracted file. The touch keyboard is payload.pin's. Staged into
+# /usr/share/novadeck-android/sdk34/ by rootfs/lib-assemble-storage.sh, next to sdk30/.
+#
+# Play services is staged under the Android 11 set's path (PrebuiltGmsCore/), not MindTheGapps 14's
+# GmsCore/: a container moving from 11 to 14 keeps the system package at the same code path.
+#
+# member: ZIP_PATH SHA256 [DEST]   (DEST, the path under the guest rootfs, defaults to ZIP_PATH)
+sdk: 34
+
+zip_url: https://github.com/MindTheGapps/14.0.0-arm64/releases/download/MindTheGapps-14.0.0-arm64-20250203_200051/MindTheGapps-14.0.0-arm64-20250203_200051.zip
+member: system/product/priv-app/GmsCore/GmsCore.apk dfca71b10a2d5c99a36fb7b15436f2e6b529a439caf500aa7ff855bfa1aaa0a8 system/product/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk
+member: system/system_ext/priv-app/GoogleServicesFramework/GoogleServicesFramework.apk e12c09b9af8e97397b68a464ea5613033c0404471d5c8259906f24c4aaed8783
+member: system/product/priv-app/Phonesky/Phonesky.apk a11f673c924a5900672793ec631408d0a8b0f50191cc22208da6bd5202e8bdf1
+member: system/product/etc/permissions/privapp-permissions-google-product.xml af730bf23ca2408fd642d64b5ca8a846b1d31c9a348368e6df26e91905b7bc11
+member: system/system_ext/etc/permissions/privapp-permissions-google-system-ext.xml 5ad3816372042840de3b9953cb6582fa84e55416100afca4da93b0dcf470aadb
+member: system/product/etc/sysconfig/google.xml edf812885b78966b74f121d13d1ef7120aeab2b51211182b709bfb3c93b91330
+member: system/product/etc/sysconfig/google_build.xml 724875dc95f7fb7eb950714f9a474a9a304e081626d9364647e02409e4bdae9c
+member: system/product/etc/sysconfig/google-hiddenapi-package-allowlist.xml 47612877a9484d9426a9964843016f0da34153f7f1446fbabcfba7e469790cd1

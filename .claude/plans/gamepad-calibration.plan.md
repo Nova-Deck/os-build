@@ -93,6 +93,11 @@ Pocket Max, dev card BUILD `20261201T084410Z` @ `780fa18`, 2026-12-01 — all PA
    wizard as A (InputPlumber sends QuickAccess to an Xbox target as a Guide+A chord): fixed, a face
    button pressed with Guide is no longer a press; re-tested on HW.
 
+Odin 3, same card, 2026-12-01 — PASSED: the DT `joypad,axis-*` (+-980) arrive and no `rsinput.*`
+cmdline params remain; calibrated and saved from the page; Elite pad Z/RZ 0..255 analog; rumble through
+the rsinput FF bridge to `qcom-hv-haptics` (its `poll HPWR_DISABLED failed after stopped play` comes
+from 0780, untouched here); re-applied after a serdev unbind/bind and a reboot.
+
 Owed: RP5 / Mini / Flip 2 triggers (the upstream `ret1`/`ret2` HAT2 rows go dead; Z/RZ take the same
 default path as the Pocket Max). Nit: the apply unit runs twice per add (idempotent).
 

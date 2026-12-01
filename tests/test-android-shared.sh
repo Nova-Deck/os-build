@@ -471,6 +471,40 @@ grep -qF 'echo "$sdk" >"${SYS}/data-sdk"' "$RUNTIME" \
     && ok "a finished boot records the SDK the shared /data now belongs to" \
     || bad "nothing records which SDK the shared /data booted on"
 
+# A container owns its baked /data. Steam updates Lepton 14 IN PLACE, bake included: every file the
+# container never modified (user 0's synthetic password blob among them) would become the new
+# build's, the container's keystore no longer unwraps it, user 0 stays locked and no app resolves
+# (HW, Pocket FIT, v3.0.3 -> v3.1.5). So every start copies the installed bake into the container's
+# layer first -- what the container has always wins -- with the bake's xattrs, which Steam's depot
+# does not carry and Lepton restores from sysbake.xattrs only later.
+H="$TMP/ownhome"; P="$TMP/ownpayload"; S="$H/.local/share/novadeck-android"
+B="$H/.local/share/Steam/steamapps/common/Lepton 14"; U="$S/data/baked/data_overlay"
+mkdir -p "$B/sysbake/system_de/0/spblob" "$B/sysbake/user_de/0" "$B/images/rootfs/system" "$P/sdk34"
+echo 'ro.build.version.sdk=34' >"$B/images/rootfs/system/build.prop"; echo v3.0.3 >"$B/images/version.txt"
+echo bake-a >"$B/sysbake/system_de/0/spblob/0000.spblob"
+printf '%s\n' '# file: sysbake/user_de/0' 'user.serial="0"' '' >"$B/sysbake.xattrs"
+own() { HOME="$H" NOVADECK_ANDROID_OVERLAY_ROOT="$P" NOVADECK_ANDROID_FLATTEN="$FLAT_TOOL" \
+            bash "$RUNTIME" own-bake 2>&1; }
+FLAT_TOOL="$ROOT/rootfs/overlay/usr/lib/novadeck/android-flatten-data"
+out="$(own)"; rc=$?
+[[ $rc == 0 && "$(cat "$U/system_de/0/spblob/0000.spblob" 2>/dev/null)" == bake-a && "$(cat "$S/data-sdk" 2>/dev/null)" == 34 ]] \
+    && ok "a new container takes the whole bake into its own layer, and is recorded as Android 14's at once" \
+    || bad "new container: rc=$rc data-sdk=$(cat "$S/data-sdk" 2>&1) out=${out:0:160}"
+[[ "$(python3 -c 'import os,sys; print(os.getxattr(sys.argv[1], "user.serial").decode())' "$U/user_de/0" 2>&1)" == 0 ]] \
+    && ok "the copy carries the bake's xattrs (restored from sysbake.xattrs first)" \
+    || bad "user_de/0 in the container has no user.serial"
+echo bake-b >"$B/sysbake/system_de/0/spblob/0000.spblob"; echo new >"$B/sysbake/system_de/0/added"   # Steam updated it
+out="$(own)"; rc=$?
+[[ $rc == 0 && "$(cat "$U/system_de/0/spblob/0000.spblob")" == bake-a && "$(cat "$U/system_de/0/added" 2>/dev/null)" == new ]] \
+    && ok "after an in-place bake update the container keeps its own blob; only new paths come in" \
+    || bad "updated bake: rc=$rc spblob=$(cat "$U/system_de/0/spblob/0000.spblob") out=${out:0:160}"
+daemon="$(awk '/^cmd_daemon\(\) \{/,/^\}/' "$RUNTIME")"
+[[ "$(grep -n '^  own_bake' <<<"$daemon" | cut -d: -f1)" -gt "$(grep -n '^  migrate_data' <<<"$daemon" | cut -d: -f1)" \
+   && "$(grep -n '^  own_bake' <<<"$daemon" | cut -d: -f1)" -lt "$(grep -n '^  start_android' <<<"$daemon" | head -1 | cut -d: -f1)" ]] \
+    && ok "the daemon takes the bake after a move and before Android starts" \
+    || bad "own_bake is not between migrate_data and start_android in cmd_daemon"
+rm -rf "$H" "$P"
+
 # Moving a container to a newer Android: the old Lepton's bake (the /data overlay's lower dir) is
 # copied into the container's own layer first, so the new Android boots over the WHOLE old /data and
 # runs its real upgrade -- with Lepton 14's bake as the lower dir instead, its users/userlist.xml (14's

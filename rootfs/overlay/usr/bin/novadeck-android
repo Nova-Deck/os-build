@@ -815,6 +815,30 @@ migrate_data() {
   MIGRATING_FROM="$from"
 }
 
+# A Lepton 14 container owns its baked /data. Steam updates Lepton 14 IN PLACE, bake included, and
+# every file the container never modified is read from that bake: after an update user 0's
+# synthetic-password blob is the new build's, the container's keystore cannot unwrap it, user 0
+# stays locked and no app resolves (HW, Pocket FIT, image v3.0.3 -> v3.1.5). So every start copies
+# the installed bake into the container's layer first. The container's own files always win, so
+# only a container's first start (or a path a new bake adds) copies anything; a copy made after the
+# bake already changed under a container cannot repair it. The depot has no xattrs: Lepton's own
+# restore runs first, as Lepton itself does it later. A new container is Lepton 14's from here on.
+own_bake() {
+  local bake="${LEPTON_DIR}/sysbake" sdk
+  sdk="$(guest_sdk)"
+  [[ "$sdk" =~ ^[0-9]+$ ]] && ((sdk > 30)) && [[ -d "$bake" ]] || return 0
+  if [[ -z "$(ls -A "$DATA_UPPER" 2>/dev/null)" ]]; then
+    mkdir -p "$DATA_UPPER"
+    echo "$sdk" >"${SYS}/data-sdk"
+  fi
+  if [[ -f "${LEPTON_DIR}/sysbake.xattrs" ]]; then
+    (cd "$LEPTON_DIR" && setfattr --restore sysbake.xattrs) 2>/dev/null \
+      || say "could not restore the xattrs of Lepton's bake; copying it without them"
+  fi
+  python3 "$FLATTEN" "$bake" "$DATA_UPPER" \
+    || say "could not copy Lepton's bake into the shared Android's data; a Lepton update may lock it out"
+}
+
 # --- commands ---------------------------------------------------------------------------------
 
 # Launch Lepton with this start's overlays and wait for Android to finish booting. LEPTON_PID is
@@ -858,6 +882,7 @@ cmd_daemon() {
   ensure_lepton
   migrate_data
   ensure_lepton   # migrate_data may have kept the container on the older Lepton
+  own_bake
   patch_lepton
   mkdir -p "${SYS}/app" "${SYS}/data" "${SYS}/shadercache/fozpipelinesv6"
   adopt_unkeyed_state
@@ -1134,6 +1159,7 @@ case "${1:-}" in
   overlay-dirs) adopt_unkeyed_state; overlay_dirs ;;  # internal: what a start would mount (tests, diagnosis)
   which-lepton) echo "$LEPTON_APPID $LEPTON_DIR" ;;   # internal: the Lepton a start would use
   migrate-data) migrate_data ;;                       # internal: the move before a first newer boot (tests)
+  own-bake) own_bake ;;                               # internal: take Lepton 14's bake into the data (tests)
   data-sdk) data_sdk ;;                               # internal: the SDK the shared /data booted on
   patch-lepton) patch_lepton ;;                       # internal: apply the Lepton edits (tests)
   *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;

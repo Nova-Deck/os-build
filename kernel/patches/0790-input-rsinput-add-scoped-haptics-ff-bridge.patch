@@ -10,23 +10,30 @@ rumble-haptics property. Armada combines the SM8550 and SM8750 device
 stacks, so a patch imported from one SoC must not make the capability
 unconditional for every future RSInput device.
 
+[novadeck: regenerated on 0745's joypad-cal calibration.]
+---
+ drivers/input/joystick/rsinput.c | 37 +++++++++++++++++++++++++++++++++++++
+ 1 file changed, 37 insertions(+)
+
+diff --git a/drivers/input/joystick/rsinput.c b/drivers/input/joystick/rsinput.c
+index 11987cb0d..dbc392442 100644
 --- a/drivers/input/joystick/rsinput.c
 +++ b/drivers/input/joystick/rsinput.c
-@@ -17,9 +17,13 @@
+@@ -18,8 +18,13 @@
  #include <linux/regulator/consumer.h>
  #include <linux/serdev.h>
  #include <linux/slab.h>
 +#include <linux/soc/qcom/qcom_hv_haptics.h>
  #include <uapi/linux/sched/types.h>
  
- static int update_params=0;
 +static bool rumble_enable = true;
 +
 +module_param(rumble_enable, bool, 0660);
- 
- static int trigger_left_max=0x610;
- static int trigger_left_deadzone=0x0;
-@@ -402,6 +406,24 @@
++
+ /*
+  * Calibration defaults, in raw units: the MCU's signed stick words, negated so that left and up
+  * read low, and its trigger words, which fall from about 0x610 at rest towards 0 fully pressed,
+@@ -350,6 +355,24 @@ static const struct serdev_device_ops rsinput_rx_ops = {
      .receive_buf = rsinput_rx,
  };
  
@@ -51,9 +58,9 @@ unconditional for every future RSInput device.
  static int rsinput_probe(struct serdev_device *serdev) {
      struct rsinput_driver *drv;
      u32 gamepad_bus = 0;
-@@ -542,6 +564,20 @@
-     input_set_abs_params(drv->input, ABS_Z, 0, trigger_left_max - trigger_left_antideadzone, 0, 30);
-     input_set_abs_params(drv->input, ABS_RZ, 0, trigger_right_max - trigger_right_antideadzone, 0, 30);
+@@ -447,6 +470,20 @@ static int rsinput_probe(struct serdev_device *serdev) {
+     __set_bit(EV_ABS, drv->input->evbit);
+     joypad_cal_set_abs_params(drv->cal, drv->input);
  
 +    if (device_property_present(&serdev->dev, "rumble-haptics")) {
 +        input_set_capability(drv->input, EV_FF, FF_PERIODIC);

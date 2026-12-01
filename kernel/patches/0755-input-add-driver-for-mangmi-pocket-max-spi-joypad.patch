@@ -3,17 +3,30 @@ Subject: [PATCH] input: joystick: add MANGMI Pocket Max / Air Y Pro SPI joypad
 novadeck: ROCKNIX SM8250 0060 at its 2026-10 state, which added the Air Y Pro variant (four ADC
 channels, digital L2/R2) to the Pocket Max driver; Makefile hunk re-rolled on 0750 (JOYSTICK_RETROID precedes PSXPAD_SPI here).
  
+[novadeck: calibration through the shared joypad-cal helper (0742): a fixed output
+ range (sticks +-32767, triggers 0..32767 on ABS_Z/ABS_RZ) and a per-axis calibration in
+ sysfs (calibration/). The calibration module parameters and the ABS_HAT2X/Y triggers are
+ gone; the old defaults are the compiled joypad-cal defaults. The power-on auto-centre moves
+ the stick defaults and each analog trigger's rest (a Pocket Max's L2 rests near 1760, not
+ 1910); triggers get a 40-count deadzone.]
+---
+ drivers/input/joystick/Kconfig             |  10 +
+ drivers/input/joystick/Makefile            |   1 +
+ drivers/input/joystick/mangmi-pocket-max.c | 654 +++++++++++++++++++++++++++++
+ 3 files changed, 665 insertions(+)
+
 diff --git a/drivers/input/joystick/Kconfig b/drivers/input/joystick/Kconfig
-index 7755e5b454d2..cae1087e2c7b 100644
+index 21ef7b424..ac915106c 100644
 --- a/drivers/input/joystick/Kconfig
 +++ b/drivers/input/joystick/Kconfig
-@@ -166,6 +166,15 @@ config JOYSTICK_MAGELLAN
+@@ -173,6 +173,16 @@ config JOYSTICK_MAGELLAN
  	  To compile this driver as a module, choose M here: the
  	  module will be called magellan.
  
 +config JOYSTICK_MANGMI_POCKET_MAX
 +	tristate "MANGMI Pocket SPI joypad"
 +	depends on SPI
++	select JOYSTICK_PAD_CAL
 +	help
 +	  Say Y here to enable support for the SPI MCU gamepad on the
 +	  MANGMI Pocket Max and Air Y Pro handhelds (SM8250):
@@ -24,10 +37,10 @@ index 7755e5b454d2..cae1087e2c7b 100644
  	tristate "SpaceTec SpaceOrb/Avenger 6dof controllers"
  	select SERIO
 diff --git a/drivers/input/joystick/Makefile b/drivers/input/joystick/Makefile
-index 9976f596a920..07dd3a7331cf 100644
+index 36e30735a..b97110e4c 100644
 --- a/drivers/input/joystick/Makefile
 +++ b/drivers/input/joystick/Makefile
-@@ -23,6 +23,7 @@ obj-$(CONFIG_JOYSTICK_IFORCE)		+= iforce/
+@@ -24,6 +24,7 @@ obj-$(CONFIG_JOYSTICK_IFORCE)		+= iforce/
  obj-$(CONFIG_JOYSTICK_INTERACT)		+= interact.o
  obj-$(CONFIG_JOYSTICK_JOYDUMP)		+= joydump.o
  obj-$(CONFIG_JOYSTICK_MAGELLAN)		+= magellan.o
@@ -37,10 +50,10 @@ index 9976f596a920..07dd3a7331cf 100644
  obj-$(CONFIG_JOYSTICK_RETROID)		+= retroid.o
 diff --git a/drivers/input/joystick/mangmi-pocket-max.c b/drivers/input/joystick/mangmi-pocket-max.c
 new file mode 100644
-index 000000000000..33f18faba781
+index 000000000..8fbc38c7a
 --- /dev/null
 +++ b/drivers/input/joystick/mangmi-pocket-max.c
-@@ -0,0 +1,742 @@
+@@ -0,0 +1,654 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * MANGMI Pocket handheld Joypad Driver SPI
@@ -55,6 +68,7 @@ index 000000000000..33f18faba781
 +#include <linux/delay.h>
 +#include <linux/gpio/consumer.h>
 +#include <linux/input.h>
++#include <linux/input/joypad-cal.h>
 +#include <linux/interrupt.h>
 +#include <linux/jiffies.h>
 +#include <linux/math.h>
@@ -81,9 +95,6 @@ index 000000000000..33f18faba781
 +#define MCU_CENTER_Y		1877
 +#define MCU_CENTER_Z		1904
 +#define MCU_CENTER_RZ		2099
-+#define MCU_MAP_ZONE		1000
-+#define MCU_MAP_CLAMP		1500
-+#define MCU_AXIS_OUT		0x580
 +#define MCU_BRAKE_MAX		1910
 +#define MCU_GAS_MAX		1758
 +#define MCU_CMD_SET_ADC_TIME	8
@@ -92,67 +103,34 @@ index 000000000000..33f18faba781
 +#define MCU_WD_POLL_MS		1000
 +#define MCU_WD_SILENT_MS	5000
 +
-+#define INT_SIGN(x)		(((x) > 0) - ((x) < 0))
++/*
++ * Calibration defaults, in raw ADC counts after the variant's inversion: a stick spans 1000
++ * counts either side of its rest point (sampled at power-on, see mcu_autocenter()), with 64
++ * counts of deadzone; a trigger falls from its rest value towards 0 fully pressed, with 40
++ * counts of deadzone, its rest sampled at power-on too when within MCU_TRIGGER_REST_MAX_OFFSET
++ * of the nominal one (a Pocket Max's L2 rests near 1760, not 1910). A board overrides them with
++ * joypad,axis-* (joypad-cal.c); userspace calibrates in sysfs.
++ */
++#define MCU_STICK_HALFSPAN	1000
++#define MCU_STICK_DEADZONE	64	/* an Air Y Pro stick lands up to 47 off */
++#define MCU_TRIGGER_DEADZONE	40
++#define MCU_TRIGGER_REST_MAX_OFFSET	300
 +
-+static int update_params;
-+static int trigger_left_max = MCU_BRAKE_MAX;
-+static int trigger_left_deadzone;
-+static int trigger_left_antideadzone;
-+static int trigger_right_max = MCU_GAS_MAX;
-+static int trigger_right_deadzone;
-+static int trigger_right_antideadzone;
-+static int axis_leftx_min = -MCU_AXIS_OUT;
-+static int axis_leftx_center;
-+static int axis_leftx_max = MCU_AXIS_OUT;
-+static int axis_leftx_deadzone = 70;
-+static int axis_leftx_antideadzone;
-+static int axis_lefty_min = -MCU_AXIS_OUT;
-+static int axis_lefty_center;
-+static int axis_lefty_max = MCU_AXIS_OUT;
-+static int axis_lefty_deadzone = 70;
-+static int axis_lefty_antideadzone;
-+static int axis_rightx_min = -MCU_AXIS_OUT;
-+static int axis_rightx_center;
-+static int axis_rightx_max = MCU_AXIS_OUT;
-+static int axis_rightx_deadzone = 70;
-+static int axis_rightx_antideadzone;
-+static int axis_righty_min = -MCU_AXIS_OUT;
-+static int axis_righty_center;
-+static int axis_righty_max = MCU_AXIS_OUT;
-+static int axis_righty_deadzone = 70;
-+static int axis_righty_antideadzone;
-+static int axis_fuzz = 16;
-+static int trigger_fuzz = 16;
++#define MCU_STICK_DEFAULT(c) {						\
++	.min = (c) - MCU_STICK_HALFSPAN, .center = (c),			\
++	.max = (c) + MCU_STICK_HALFSPAN, .deadzone = MCU_STICK_DEADZONE,	\
++}
 +
-+module_param(update_params, int, 0660);
-+module_param(trigger_left_max, int, 0660);
-+module_param(trigger_left_deadzone, int, 0660);
-+module_param(trigger_left_antideadzone, int, 0660);
-+module_param(trigger_right_max, int, 0660);
-+module_param(trigger_right_deadzone, int, 0660);
-+module_param(trigger_right_antideadzone, int, 0660);
-+module_param(axis_leftx_min, int, 0660);
-+module_param(axis_leftx_center, int, 0660);
-+module_param(axis_leftx_max, int, 0660);
-+module_param(axis_leftx_deadzone, int, 0660);
-+module_param(axis_leftx_antideadzone, int, 0660);
-+module_param(axis_lefty_min, int, 0660);
-+module_param(axis_lefty_center, int, 0660);
-+module_param(axis_lefty_max, int, 0660);
-+module_param(axis_lefty_deadzone, int, 0660);
-+module_param(axis_lefty_antideadzone, int, 0660);
-+module_param(axis_rightx_min, int, 0660);
-+module_param(axis_rightx_center, int, 0660);
-+module_param(axis_rightx_max, int, 0660);
-+module_param(axis_rightx_deadzone, int, 0660);
-+module_param(axis_rightx_antideadzone, int, 0660);
-+module_param(axis_righty_min, int, 0660);
-+module_param(axis_righty_center, int, 0660);
-+module_param(axis_righty_max, int, 0660);
-+module_param(axis_righty_deadzone, int, 0660);
-+module_param(axis_righty_antideadzone, int, 0660);
-+module_param(axis_fuzz, int, 0660);
-+module_param(trigger_fuzz, int, 0660);
++static const struct joypad_cal_range mcu_cal_defaults[JOYPAD_CAL_NR_AXES] = {
++	[JOYPAD_CAL_LEFT_X]		= MCU_STICK_DEFAULT(MCU_CENTER_X),
++	[JOYPAD_CAL_LEFT_Y]		= MCU_STICK_DEFAULT(MCU_CENTER_Y),
++	[JOYPAD_CAL_RIGHT_X]		= MCU_STICK_DEFAULT(MCU_CENTER_Z),
++	[JOYPAD_CAL_RIGHT_Y]		= MCU_STICK_DEFAULT(MCU_CENTER_RZ),
++	[JOYPAD_CAL_LEFT_TRIGGER]	= { .center = MCU_BRAKE_MAX, .max = 0,
++					    .deadzone = MCU_TRIGGER_DEADZONE },
++	[JOYPAD_CAL_RIGHT_TRIGGER]	= { .center = MCU_GAS_MAX, .max = 0,
++					    .deadzone = MCU_TRIGGER_DEADZONE },
++};
 +
 +enum { K_NONE, K_KEY, K_DPAD_X, K_DPAD_Y };
 +struct mcu_key {
@@ -245,24 +223,6 @@ index 000000000000..33f18faba781
 +	return invert ? (MCU_ADC_MAX - (int)raw) : (int)raw;
 +}
 +
-+static int mcu_stick(u16 raw, int center, bool invert)
-+{
-+	int v = mcu_raw(raw, invert);
-+
-+	v -= center;
-+	v = clamp(v, -MCU_MAP_CLAMP, MCU_MAP_CLAMP);
-+	return DIV_ROUND_CLOSEST(v * MCU_AXIS_OUT, MCU_MAP_ZONE);
-+}
-+
-+static int mcu_trigger(u16 raw, int trigger_max, int deadzone, int antideadzone)
-+{
-+	int v = trigger_max - (int)raw;
-+
-+	if (v < deadzone)
-+		return 0;
-+	return clamp(v - antideadzone, 0, trigger_max - antideadzone);
-+}
-+
 +struct mcu_gpio_btn {
 +	const char *con;
 +	u16 code;
@@ -282,6 +242,7 @@ index 000000000000..33f18faba781
 +	const struct mcu_variant *var;
 +	struct spi_device *spi;
 +	struct input_dev *input;
++	struct joypad_cal *cal;
 +	struct mutex lock;
 +
 +	struct gpio_desc *boot0_gpio;
@@ -299,8 +260,6 @@ index 000000000000..33f18faba781
 +
 +	u16 prev_keys;
 +	u16 adc_timer;
-+
-+	int cx, cy, cz, crz;
 +
 +	struct delayed_work watchdog;
 +	unsigned long last_adc;
@@ -367,16 +326,21 @@ index 000000000000..33f18faba781
 +
 +	c = mcu_raw(a[var->ch_lx], var->inv_lx);
 +	if (abs(c - MCU_CENTER_X) < 500)
-+		jp->cx = c;
++		joypad_cal_set_default_center(jp->cal, JOYPAD_CAL_LEFT_X, c);
 +	c = mcu_raw(a[var->ch_ly], var->inv_ly);
 +	if (abs(c - MCU_CENTER_Y) < 500)
-+		jp->cy = c;
++		joypad_cal_set_default_center(jp->cal, JOYPAD_CAL_LEFT_Y, c);
 +	c = mcu_raw(a[var->ch_rx], var->inv_rx);
 +	if (abs(c - MCU_CENTER_Z) < 500)
-+		jp->cz = c;
++		joypad_cal_set_default_center(jp->cal, JOYPAD_CAL_RIGHT_X, c);
 +	c = mcu_raw(a[var->ch_ry], var->inv_ry);
 +	if (abs(c - MCU_CENTER_RZ) < 500)
-+		jp->crz = c;
++		joypad_cal_set_default_center(jp->cal, JOYPAD_CAL_RIGHT_Y, c);
++	/* a trigger's rest only; its full press stays */
++	if (var->ch_tl >= 0 && abs(a[var->ch_tl] - MCU_BRAKE_MAX) <= MCU_TRIGGER_REST_MAX_OFFSET)
++		joypad_cal_set_default_center(jp->cal, JOYPAD_CAL_LEFT_TRIGGER, a[var->ch_tl]);
++	if (var->ch_tr >= 0 && abs(a[var->ch_tr] - MCU_GAS_MAX) <= MCU_TRIGGER_REST_MAX_OFFSET)
++		joypad_cal_set_default_center(jp->cal, JOYPAD_CAL_RIGHT_TRIGGER, a[var->ch_tr]);
 +}
 +
 +static void mcu_report_keys(struct pmax_joypad *jp, u16 keys)
@@ -431,26 +395,7 @@ index 000000000000..33f18faba781
 +{
 +	struct input_dev *dev = jp->input;
 +
-+	input_set_abs_params(dev, ABS_X,
-+		INT_SIGN(axis_leftx_min) * (abs(axis_leftx_min) - axis_leftx_antideadzone),
-+		INT_SIGN(axis_leftx_max) * (abs(axis_leftx_max) - axis_leftx_antideadzone), axis_fuzz, 0);
-+	input_set_abs_params(dev, ABS_Y,
-+		INT_SIGN(axis_lefty_min) * (abs(axis_lefty_min) - axis_lefty_antideadzone),
-+		INT_SIGN(axis_lefty_max) * (abs(axis_lefty_max) - axis_lefty_antideadzone), axis_fuzz, 0);
-+	input_set_abs_params(dev, ABS_RX,
-+		INT_SIGN(axis_rightx_min) * (abs(axis_rightx_min) - axis_rightx_antideadzone),
-+		INT_SIGN(axis_rightx_max) * (abs(axis_rightx_max) - axis_rightx_antideadzone), axis_fuzz, 0);
-+	input_set_abs_params(dev, ABS_RY,
-+		INT_SIGN(axis_righty_min) * (abs(axis_righty_min) - axis_righty_antideadzone),
-+		INT_SIGN(axis_righty_max) * (abs(axis_righty_max) - axis_righty_antideadzone), axis_fuzz, 0);
-+	if (jp->var->ch_tl >= 0)
-+		input_set_abs_params(dev, ABS_HAT2X, 0,
-+				     trigger_left_max - trigger_left_antideadzone,
-+				     trigger_fuzz, 30);
-+	if (jp->var->ch_tr >= 0)
-+		input_set_abs_params(dev, ABS_HAT2Y, 0,
-+				     trigger_right_max - trigger_right_antideadzone,
-+				     trigger_fuzz, 30);
++	joypad_cal_set_abs_params(jp->cal, dev);
 +	input_set_abs_params(dev, ABS_HAT0X, -1, 1, 0, 0);
 +	input_set_abs_params(dev, ABS_HAT0Y, -1, 1, 0, 0);
 +}
@@ -462,7 +407,7 @@ index 000000000000..33f18faba781
 +	struct input_dev *dev = jp->input;
 +	u16 adc[MCU_ADC_MAX_CH];
 +	bool all_zero = true;
-+	int i, v;
++	int i;
 +
 +	if (mcu_read(jp, MCU_CMD_READ_ADC, adc, var->nr_adc))
 +		return IRQ_HANDLED;
@@ -478,37 +423,14 @@ index 000000000000..33f18faba781
 +
 +	jp->last_adc = jiffies;
 +
-+	if (update_params) {
-+		mcu_set_axis_absinfo(jp);
-+		update_params = 0;
-+	}
-+
-+	v = mcu_stick(adc[var->ch_lx], jp->cx, var->inv_lx) + axis_leftx_center;
-+	v = abs(v) < axis_leftx_deadzone ? 0 : INT_SIGN(v) * (abs(v) - axis_leftx_antideadzone);
-+	input_report_abs(dev, ABS_X, v);
-+
-+	v = mcu_stick(adc[var->ch_ly], jp->cy, var->inv_ly) + axis_lefty_center;
-+	v = abs(v) < axis_lefty_deadzone ? 0 : INT_SIGN(v) * (abs(v) - axis_lefty_antideadzone);
-+	input_report_abs(dev, ABS_Y, v);
-+
-+	v = mcu_stick(adc[var->ch_rx], jp->cz, var->inv_rx) + axis_rightx_center;
-+	v = abs(v) < axis_rightx_deadzone ? 0 : INT_SIGN(v) * (abs(v) - axis_rightx_antideadzone);
-+	input_report_abs(dev, ABS_RX, v);
-+
-+	v = mcu_stick(adc[var->ch_ry], jp->crz, var->inv_ry) + axis_righty_center;
-+	v = abs(v) < axis_righty_deadzone ? 0 : INT_SIGN(v) * (abs(v) - axis_righty_antideadzone);
-+	input_report_abs(dev, ABS_RY, v);
-+
++	joypad_cal_report(jp->cal, dev, JOYPAD_CAL_LEFT_X, mcu_raw(adc[var->ch_lx], var->inv_lx));
++	joypad_cal_report(jp->cal, dev, JOYPAD_CAL_LEFT_Y, mcu_raw(adc[var->ch_ly], var->inv_ly));
++	joypad_cal_report(jp->cal, dev, JOYPAD_CAL_RIGHT_X, mcu_raw(adc[var->ch_rx], var->inv_rx));
++	joypad_cal_report(jp->cal, dev, JOYPAD_CAL_RIGHT_Y, mcu_raw(adc[var->ch_ry], var->inv_ry));
 +	if (var->ch_tl >= 0)
-+		input_report_abs(dev, ABS_HAT2X,
-+				 mcu_trigger(adc[var->ch_tl], trigger_left_max,
-+					     trigger_left_deadzone,
-+					     trigger_left_antideadzone));
++		joypad_cal_report(jp->cal, dev, JOYPAD_CAL_LEFT_TRIGGER, adc[var->ch_tl]);
 +	if (var->ch_tr >= 0)
-+		input_report_abs(dev, ABS_HAT2Y,
-+				 mcu_trigger(adc[var->ch_tr], trigger_right_max,
-+					     trigger_right_deadzone,
-+					     trigger_right_antideadzone));
++		joypad_cal_report(jp->cal, dev, JOYPAD_CAL_RIGHT_TRIGGER, adc[var->ch_tr]);
 +
 +	input_sync(dev);
 +	return IRQ_HANDLED;
@@ -630,6 +552,13 @@ index 000000000000..33f18faba781
 +	if (err)
 +		return err;
 +
++	jp->cal = devm_joypad_cal_create(dev, JOYPAD_CAL_STICKS |
++					 (jp->var->ch_tl >= 0 ? BIT(JOYPAD_CAL_LEFT_TRIGGER) : 0) |
++					 (jp->var->ch_tr >= 0 ? BIT(JOYPAD_CAL_RIGHT_TRIGGER) : 0),
++					 mcu_cal_defaults);
++	if (IS_ERR(jp->cal))
++		return dev_err_probe(dev, PTR_ERR(jp->cal), "calibration\n");
++
 +	input = devm_input_allocate_device(dev);
 +	if (!input)
 +		return -ENOMEM;
@@ -657,10 +586,6 @@ index 000000000000..33f18faba781
 +
 +	jp->adc_timer = MCU_ADC_TIMER_DEFAULT;
 +	of_property_read_u16(dev->of_node, "mcu-adc-timer", &jp->adc_timer);
-+	jp->cx = MCU_CENTER_X;
-+	jp->cy = MCU_CENTER_Y;
-+	jp->cz = MCU_CENTER_Z;
-+	jp->crz = MCU_CENTER_RZ;
 +
 +	mcu_power_on(jp);
 +	mcu_init(jp);

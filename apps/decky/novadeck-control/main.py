@@ -1,5 +1,6 @@
 import asyncio
 
+from novadeck_control.gamepad import Session, gamepad_status, has_gamepad
 from novadeck_control.panel import (
     panel_calibrate,
     panel_revert,
@@ -58,6 +59,45 @@ class Plugin:
     async def revert_panel(self, rate):
         return await asyncio.to_thread(panel_revert, rate)
 
+    async def get_gamepad_status(self):
+        return await asyncio.to_thread(gamepad_status)
+
+    # Every calibration write goes through the one Session: it serialises them and remembers an
+    # unsaved preview, which it reverts if the page never does (unload, the grab's watchdog).
+    async def gamepad_preview(self, request):
+        return await asyncio.to_thread(self._session().preview, request)
+
+    async def gamepad_save(self, request):
+        return await asyncio.to_thread(self._session().save, request)
+
+    async def gamepad_revert(self):
+        return await asyncio.to_thread(self._session().revert)
+
+    async def gamepad_reset(self):
+        return await asyncio.to_thread(self._session().reset)
+
+    # The calibration page's input: hold the pad away from Steam while the wizard runs (see
+    # gamepad.py), and poll its raw sample + released face buttons. sample() is called ~30x/s and
+    # only reads the pad's own sysfs file and a list, so it stays on the loop.
+    async def gamepad_grab(self, input_name):
+        return await asyncio.to_thread(self._session().grab.start, input_name)
+
+    async def gamepad_sample(self):
+        return self._session().grab.sample()
+
+    async def gamepad_release(self):
+        await asyncio.to_thread(self._session().grab.release)
+        return {"released": True}
+
+    async def _unload(self):
+        if getattr(self, "_gamepad", None) is not None:
+            await asyncio.to_thread(self._gamepad.shutdown)
+
+    def _session(self):
+        if getattr(self, "_gamepad", None) is None:
+            self._gamepad = Session()
+        return self._gamepad
+
     @staticmethod
     def _build_config():
         return {
@@ -67,4 +107,5 @@ class Plugin:
             "power": power_status(),
             "osVersion": os_version(),
             "hdrPanel": hdr_panel(),
+            "gamepad": has_gamepad(),
         }

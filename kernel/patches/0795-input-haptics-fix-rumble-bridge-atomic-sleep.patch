@@ -32,20 +32,25 @@ no dev PM ops to hang it on (sleep here is a userspace cgroup freeze;
 the kernel never suspends devices), so that hunk is dropped. The
 haptics-side suspend cancels remain for completeness.]
 
+[novadeck: regenerated on 0745's joypad-cal calibration.]
 ---
+ drivers/input/joystick/rsinput.c     | 30 +++++++++++++++++++++++-
+ drivers/input/misc/qcom-hv-haptics.c | 44 ++++++++++++++++++++++++++----------
+ 2 files changed, 61 insertions(+), 13 deletions(-)
+
 diff --git a/drivers/input/joystick/rsinput.c b/drivers/input/joystick/rsinput.c
-index 1c3fc4b44..44e50e680 100644
+index 7f1b45f11..4b482d7b3 100644
 --- a/drivers/input/joystick/rsinput.c
 +++ b/drivers/input/joystick/rsinput.c
-@@ -18,6 +18,7 @@
+@@ -19,6 +19,7 @@
  #include <linux/serdev.h>
  #include <linux/slab.h>
  #include <linux/soc/qcom/qcom_hv_haptics.h>
 +#include <linux/workqueue.h>
  #include <uapi/linux/sched/types.h>
  
- static int update_params=0;
-@@ -141,6 +142,9 @@ struct rsinput_driver {
+ static bool rumble_enable = true;
+@@ -91,6 +92,9 @@ struct rsinput_driver {
      uint8_t rx_buf[1024];
      size_t rx_len;
      uint8_t sequence_number;
@@ -55,7 +60,7 @@ index 1c3fc4b44..44e50e680 100644
  };
  
  static const unsigned int keymap[] = {
-@@ -440,6 +444,15 @@ static const struct serdev_device_ops rsinput_rx_ops = {
+@@ -351,6 +355,15 @@ static const struct serdev_device_ops rsinput_rx_ops = {
      .receive_buf = rsinput_rx,
  };
  
@@ -71,7 +76,7 @@ index 1c3fc4b44..44e50e680 100644
  static int rsinput_rumble_upload(struct input_dev *dev,
                                   struct ff_effect *effect,
                                   struct ff_effect *old)
-@@ -452,10 +465,20 @@ static int rsinput_rumble_upload(struct input_dev *dev,
+@@ -363,10 +376,20 @@ static int rsinput_rumble_upload(struct input_dev *dev,
  
  static int rsinput_rumble_play(struct input_dev *dev, int effect_id, int val)
  {
@@ -93,8 +98,8 @@ index 1c3fc4b44..44e50e680 100644
  }
  
  static int rsinput_probe(struct serdev_device *serdev) {
-@@ -587,6 +610,8 @@ static int rsinput_probe(struct serdev_device *serdev) {
-     input_set_abs_params(drv->input, ABS_RZ, 0, trigger_right_max - trigger_right_antideadzone, 0, 30);
+@@ -455,6 +478,8 @@ static int rsinput_probe(struct serdev_device *serdev) {
+     joypad_cal_set_abs_params(drv->cal, drv->input);
  
      if (device_property_present(&serdev->dev, "rumble-haptics")) {
 +        input_set_drvdata(drv->input, drv);
@@ -102,7 +107,7 @@ index 1c3fc4b44..44e50e680 100644
          input_set_capability(drv->input, EV_FF, FF_PERIODIC);
  
          error = input_ff_create(drv->input, 1);
-@@ -634,6 +659,9 @@ static void rsinput_remove(struct serdev_device *serdev) {
+@@ -502,6 +527,9 @@ static void rsinput_remove(struct serdev_device *serdev) {
  
      serdev_device_close(serdev);
      input_unregister_device(drv->input);
@@ -113,7 +118,7 @@ index 1c3fc4b44..44e50e680 100644
          gpiod_set_value_cansleep(drv->enable_gpio, 0);
  
 diff --git a/drivers/input/misc/qcom-hv-haptics.c b/drivers/input/misc/qcom-hv-haptics.c
-index e38e1e85b..50576369c 100644
+index cafa5ce35..f0be9924c 100644
 --- a/drivers/input/misc/qcom-hv-haptics.c
 +++ b/drivers/input/misc/qcom-hv-haptics.c
 @@ -859,6 +859,12 @@ static const struct fifo_hw_info hap530_fifo = {

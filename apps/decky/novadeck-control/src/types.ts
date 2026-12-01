@@ -80,6 +80,8 @@ export interface Config {
   osVersion: string;
   /** The board declares an HDR panel (device-env NOVADECK_PANEL_HDR_NITS > 0) — gates AutoHDR. */
   hdrPanel?: boolean;
+  /** Some input device has a calibration/ group (kernel patch 0742) — gates the Controller tab. */
+  gamepad?: boolean;
   installedGames?: InstalledGame[];
   game?: GameRef | null;
 }
@@ -130,4 +132,54 @@ export interface PanelSaveResult {
 export interface DropdownChoice {
   data: any;
   label: string;
+}
+
+/** A stick axis is [min, center, max, deadzone], a trigger [rest, full, deadzone], in the pad's
+ *  raw units (kernel patch 0742, rootfs/overlay/usr/lib/novadeck/novadeck_gamepad.py). */
+export type AxisRange = number[];
+export type AxisName = "left_x" | "left_y" | "right_x" | "right_y" | "left_trigger" | "right_trigger";
+
+export interface GamepadDevice {
+  id: string;
+  name: string;
+  input: string;
+  path: string;
+  axes: AxisName[];
+  sticks: AxisName[];
+  triggers: AxisName[];
+  current: Partial<Record<AxisName, AxisRange>>;
+  saved: Partial<Record<AxisName, AxisRange>>;
+}
+
+export interface GamepadStatus {
+  serial?: string;
+  devices?: GamepadDevice[];
+  error?: string;
+}
+
+export interface GamepadRequest {
+  device: string;
+  axes: Partial<Record<AxisName, AxisRange>>;
+}
+
+export interface GamepadWriteResult {
+  device?: string;
+  applied?: Partial<Record<AxisName, AxisRange>>;
+  saved?: Partial<Record<AxisName, AxisRange>>;
+  error?: string;
+}
+
+export interface GamepadGrabResult {
+  grabbed?: string[];
+  error?: string;
+}
+
+export type GamepadButton = "a" | "b" | "y";
+
+export interface GamepadSample {
+  /** calibration/raw, in the device's axes order; null when unreadable (pad unbound). */
+  raw: number[] | null;
+  released: GamepadButton[];
+  /** False once the backend let go (watchdog, node gone). */
+  grabbed: boolean;
 }

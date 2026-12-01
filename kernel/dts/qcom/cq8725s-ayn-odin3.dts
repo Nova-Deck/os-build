@@ -373,3 +373,15 @@
 		};
 	};
 };
+
+/*
+ * The sticks span about +-1000 MCU counts, not the driver's default 0x580: +-980 so the shortest
+ * axis (995 measured) still reaches full output, with 70 counts of deadzone.
+ * <min center max deadzone>, joypad-cal (kernel patch 0742).
+ */
+&gamepad {
+	joypad,axis-left-x = <(-980) 0 980 70>;
+	joypad,axis-left-y = <(-980) 0 980 70>;
+	joypad,axis-right-x = <(-980) 0 980 70>;
+	joypad,axis-right-y = <(-980) 0 980 70>;
+};

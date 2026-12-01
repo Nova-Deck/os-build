@@ -1423,7 +1423,7 @@
 &uart15 {
 	status = "okay";
 
-	gamepad {
+	gamepad: gamepad {
 		compatible = "gamepad,rsinput";
 		rumble-haptics;
 

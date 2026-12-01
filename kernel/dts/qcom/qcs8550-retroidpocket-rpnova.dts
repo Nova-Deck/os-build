@@ -57,13 +57,14 @@
  * from, so flip X and Y back in the driver. The right stick is already correct —
  * do NOT add invert-rx/invert-ry.
  *
- * Both analog triggers idle a little above zero, which reads as permanently
- * half-pulled; a deadzone of 100 (axis-range is 1024) swallows the rest offset
- * without eating usable travel.
+ * Both analog triggers idle a little short of the MCU's 0x610 rest word, which
+ * reads as permanently half-pulled; a deadzone of 100 (of 0x610) swallows the
+ * rest offset without eating usable travel. <rest full deadzone>, joypad-cal
+ * (kernel patch 0742).
  */
 &gamepad {
 	invert-x;
 	invert-y;
-	trigger-left-deadzone = <100>;
-	trigger-right-deadzone = <100>;
+	joypad,axis-left-trigger = <0x610 0 100>;
+	joypad,axis-right-trigger = <0x610 0 100>;
 };

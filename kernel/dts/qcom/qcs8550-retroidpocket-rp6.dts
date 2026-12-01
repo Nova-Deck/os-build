@@ -127,8 +127,12 @@
 	};
 };
 
+/* The sticks span +-1024 MCU counts, not the driver's default 0x580 (joypad-cal, patch 0742). */
 &gamepad {
-	axis-range = <1024>;
+	joypad,axis-left-x = <(-1024) 0 1024 0>;
+	joypad,axis-left-y = <(-1024) 0 1024 0>;
+	joypad,axis-right-x = <(-1024) 0 1024 0>;
+	joypad,axis-right-y = <(-1024) 0 1024 0>;
 };
 
 &{/gpio-keys} {

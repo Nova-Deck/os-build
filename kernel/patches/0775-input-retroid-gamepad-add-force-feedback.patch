@@ -4,13 +4,14 @@ Date: Fri, 10 Jan 2025 14:46:39 +0000
 Subject: [PATCH] Input: add force feedback (rumble) support to RP5 gamepad
  driver
 
+[novadeck: regenerated on 0750's joypad-cal calibration.]
 ---
- drivers/input/joystick/retroid.c       | 52 ++++++++++++++++++++++++++
- drivers/input/misc/qcom-spmi-haptics.c | 27 +++++++++++++
+ drivers/input/joystick/retroid.c       | 52 ++++++++++++++++++++++++++++++++++
+ drivers/input/misc/qcom-spmi-haptics.c | 27 ++++++++++++++++++
  2 files changed, 79 insertions(+)
 
 diff --git a/drivers/input/joystick/retroid.c b/drivers/input/joystick/retroid.c
-index 58714577a053..97e9c7a6cbfe 100644
+index 36f3ba2fe..591670b87 100644
 --- a/drivers/input/joystick/retroid.c
 +++ b/drivers/input/joystick/retroid.c
 @@ -5,6 +5,7 @@
@@ -21,7 +22,7 @@ index 58714577a053..97e9c7a6cbfe 100644
   *
   */
  
-@@ -19,6 +20,7 @@
+@@ -20,6 +21,7 @@
  #include <linux/of.h>
  #include <linux/serdev.h>
  #include <linux/slab.h>
@@ -29,19 +30,19 @@ index 58714577a053..97e9c7a6cbfe 100644
  #include <uapi/linux/sched/types.h>
  
  #define DRIVER_NAME "retroid-pocket-gamepad"
-@@ -59,8 +61,11 @@ struct gamepad_device {
- 	struct gpio_desc *enable_gpio;
- 	struct gpio_desc *reset_gpio;
+@@ -61,8 +63,11 @@ struct gamepad_device {
  	struct input_dev *dev_input;
+ 	struct joypad_cal *cal;
+ 	unsigned int settle_frames;
 +	struct platform_device *platform_dev;
  };
  
 +static bool rumble_enable = true;
 +module_param(rumble_enable, bool, 0660);
  
- static int update_params=0;
- 
-@@ -330,6 +335,39 @@ static const struct serdev_device_ops gamepad_mcu_uart_client_ops = {
+ /*
+  * Calibration defaults, in raw units: the MCU's signed stick words, negated so that left and up
+@@ -229,6 +234,39 @@ static const struct serdev_device_ops gamepad_mcu_uart_client_ops = {
  	.receive_buf = gamepad_mcu_uart_rx_bytes,
  };
  
@@ -81,9 +82,9 @@ index 58714577a053..97e9c7a6cbfe 100644
  static int gamepad_mcu_uart_probe(struct serdev_device *serdev)
  {
  	struct device *dev = &serdev->dev;
-@@ -450,10 +488,23 @@ static int gamepad_mcu_uart_probe(struct serdev_device *serdev)
- 		input_set_abs_params(gamepad_dev->dev_input, ABS_HAT2X, 0, trigger_left_max - trigger_left_antideadzone, 0, 30);
- 		input_set_abs_params(gamepad_dev->dev_input, ABS_HAT2Y, 0, trigger_right_max - trigger_right_antideadzone, 0, 30);
+@@ -328,10 +366,23 @@ static int gamepad_mcu_uart_probe(struct serdev_device *serdev)
+ 
+ 	joypad_cal_set_abs_params(gamepad_dev->cal, gamepad_dev->dev_input);
  
 +		input_set_capability(gamepad_dev->dev_input, EV_FF, FF_RUMBLE);
 +		input_ff_create_memless(gamepad_dev->dev_input, NULL, retroid_rumble_play);
@@ -105,13 +106,13 @@ index 58714577a053..97e9c7a6cbfe 100644
  	serdev_device_set_client_ops(serdev, &gamepad_mcu_uart_client_ops);
  
  	gamepad_send_init_sequence(serdev);
-@@ -482,3 +533,4 @@ MODULE_DESCRIPTION("Gamepad driver for Retroid Pocket");
+@@ -360,3 +411,4 @@ MODULE_DESCRIPTION("Gamepad driver for Retroid Pocket");
  MODULE_AUTHOR("Molly Sophia <mollysophia379@gmail.com>");
  MODULE_AUTHOR("BigfootACA <bigfoot@classfun.cn>");
  MODULE_AUTHOR("Teguh Sobirin <teguh@sobir.in>");
 +MODULE_AUTHOR("ROCKNIX Team <admin@rocknix.org>");
 diff --git a/drivers/input/misc/qcom-spmi-haptics.c b/drivers/input/misc/qcom-spmi-haptics.c
-index 64ef78ec1821..96e6e8c73980 100644
+index 64ef78ec1..96e6e8c73 100644
 --- a/drivers/input/misc/qcom-spmi-haptics.c
 +++ b/drivers/input/misc/qcom-spmi-haptics.c
 @@ -23,6 +23,7 @@
@@ -183,6 +184,3 @@ index 64ef78ec1821..96e6e8c73980 100644
  }
  
  static const struct of_device_id spmi_haptics_match_table[] = {
--- 
-2.34.1
-

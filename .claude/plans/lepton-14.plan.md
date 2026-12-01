@@ -43,6 +43,42 @@ step 6 (the migration) is the real risk.
    own Android titles untouched. Then restore the backup and migrate again, to prove repeatability and
    the rollback.
 
+## HW run 1 (Odin 3, 2026-12-01, dev card + branch @ 5dc233e + gamescope 0023 with the slice match)
+
+The real container MIGRATED: Android 14 booted over the Android 11 `/data` in ~25 s, `data-sdk` = 34,
+the Google account (1) and the installed app survived, Play services / Play Store kept their
+self-updated `/data/app` copies (gms 26.45.31, vending 54.4.11). Backups on the host:
+`work/android-backup/odin3-novadeck-android-20261201T104549Z.tar` (before, Android 11) and
+`...-after-14-20261201T111704Z.tar` (after). Not usable yet, three blockers:
+
+1. **Play services crash-loops** (60 times): `CrossProfileApps.getTargetUserProfiles()` on null --
+   Lepton strips CrossProfileAppsService on 14 too. Step 5 answered: the framework fix IS needed on
+   14 (restore-services.py already lists CrossProfileAppsService; the tools/api are SDK-30 only).
+2. **No DNS**: Android 14 reads its Ethernet config from
+   `/data/misc/apexdata/com.android.tethering/misc/ethernet/ipconfig.txt` (172.17.0.2 / DNS
+   172.17.0.1, stale), while Lepton regenerates only the legacy `/data/misc/ethernet/ipconfig.txt`
+   (host IP, here 192.168.1.187). pasta forwards DNS only for 192.168.1.1, so every query times
+   out; IP itself works. Fix: also bind the generated file at the apexdata path (ours, SDK > 30).
+3. **Density**: `ro.sf.lcd_density=320` rides in the SDK-30 props overlay only, so the 14 guest
+   is at Lepton's 180 dpi ("everything is very small"). Split it out of the identity props.
+
+Also seen, not blocking: `android.hardware.atrace@1.0-service` aborts (no tracefs in the guest).
+
+### Fixes since run 1 (offline-tested, not yet on HW)
+
+- `276028f` density: 320 dpi for every guest; the Pixel 5 identity stays SDK-30-only.
+- `2172814` DNS: the generated `ipconfig.txt` is also bound over the tethering module's copy (SDK > 30,
+  ours only). The stale copy comes from Lepton 14's own bake (`sysbake/`): `baking.sh` strips only the
+  legacy path. A Lepton 14 bug for every title, not only ours -- worth reporting upstream.
+- Framework fix on 14 (step 5), NOT done: Valve's Android 14 patch
+  (`image-14/.../base-patches-34/frameworks/base/0013-lepton-disable-many-more-services.patch`)
+  comments services out at compile time. Stripped on 14 and relevant: CrossProfileApps (the GMS crash),
+  Auth, HardwarePropertiesManager, LocaleManager (13+ per-app language), People. NOT stripped on 14:
+  Clipboard, RestrictionsManager, Biometric (Nsd left SystemServer in 13+). So restore-services.py needs
+  a 14 variant with its own anchor and list, and compile-odex.sh a 14 variant (no ethernet-service.jar
+  on 14; the boot image, BCP and the baked dalvik-cache apex jars differ). Needs from the Odin 3,
+  read-only: Lepton 14's `services.jar`, `/init.environ.rc`, the bake's `dalvik-cache/arm64` listing.
+
 ## Merge rule
 
 From step 3 on, a device with Lepton 14 installed picks it (step 2) and so MIGRATES its container. The

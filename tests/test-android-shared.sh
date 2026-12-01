@@ -190,6 +190,33 @@ grep -qF '"${BASH_SOURCE[0]}" framework-steps' "$RUNTIME" \
     && ok "build_framework runs the steps as their own process (errexit holds)" \
     || bad "build_framework runs the steps in-process, where errexit is ignored under its if"
 
+# The per-image state is keyed on the version AND the guest SDK: Lepton's Android 11 and Android 14
+# images are both called v3.0.3, and the 11 image's framework fix must never reach the 14 guest.
+H="$TMP/keyhome"; LD="$H/.local/share/Steam/steamapps/common/Lepton"; S="$H/.local/share/novadeck-android"
+mkdir -p "$LD/images/rootfs/system" "$LD/images/rootfs/vendor" "$S/framework/lepton-v3.0.3/system" "$S/props-v3.0.3"
+echo v3.0.3 >"$LD/images/version.txt"
+echo 'ro.build.version.sdk=30' >"$LD/images/rootfs/system/build.prop"
+echo 'ro.product.vendor.model=lepton' >"$LD/images/rootfs/vendor/build.prop"
+echo built-before >"$S/framework/lepton-v3.0.3/system/marker"
+dirs="$(HOME="$H" bash "$RUNTIME" overlay-dirs 2>/dev/null)"
+[[ -f "$S/framework/lepton-v3.0.3-sdk30/system/marker" && ! -e "$S/framework/lepton-v3.0.3" ]] \
+    && ok "an existing un-keyed framework fix is kept, renamed to its SDK (30), not rebuilt" \
+    || bad "the existing framework fix was not renamed to lepton-v3.0.3-sdk30"
+[[ " $dirs " == *" $S/framework/lepton-v3.0.3-sdk30 "* && " $dirs " == *" $S/props-v3.0.3-sdk30 "* ]] \
+    && ok "an SDK-30 guest mounts the SDK-30 fix and props" || bad "SDK-30 overlays: $dirs"
+[[ ! -e "$S/props-v3.0.3" ]] && ok "the un-keyed props are dropped (regenerated under the new name)" \
+    || bad "the un-keyed props-v3.0.3 is still there"
+echo 'ro.build.version.sdk=34' >"$LD/images/rootfs/system/build.prop"   # same v3.0.3, now Android 14
+dirs="$(HOME="$H" bash "$RUNTIME" overlay-dirs 2>/dev/null)"
+[[ " $dirs " != *"sdk30"* ]] \
+    && ok "an SDK-34 guest named v3.0.3 gets neither the SDK-30 fix nor the SDK-30 props" \
+    || bad "the SDK-34 guest was handed SDK-30 state: $dirs"
+rm -rf "$S/framework"; mkdir -p "$S/framework"; echo log >"$S/framework/lepton-v3.0.3.failed"
+HOME="$H" bash "$RUNTIME" overlay-dirs >/dev/null 2>&1
+[[ -f "$S/framework/lepton-v3.0.3-sdk30.failed" && ! -e "$S/framework/lepton-v3.0.3.failed" ]] \
+    && ok "an un-keyed failed build stays failed, under its SDK-30 name" \
+    || bad "lepton-v3.0.3.failed was not renamed to lepton-v3.0.3-sdk30.failed"
+
 # restore-services.py inserts before the one anchor, exactly once, and a second run changes nothing.
 cat >"$TMP/SystemServer.smali" <<'SMALI'
 .method private startOtherServices()V

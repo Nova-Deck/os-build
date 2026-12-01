@@ -21,12 +21,12 @@
 #   /usr/share/novadeck-android/sdk<N>/   Play Store + Play services + permissions, a touch keyboard,
 #                                         the Steam pad key layout (packages/android-gapps, and
 #                                         rootfs/android-shared). Built for ONE guest SDK.
-#   ~/.local/share/novadeck-android/framework/lepton-<ver>/  services.jar with the SystemServer
+#   ~/.local/share/novadeck-android/framework/lepton-<ver>-sdk<N>/  services.jar with the SystemServer
 #                                         services Lepton strips, and everything compiled against it.
 #                                         Tied to one exact Lepton image, so it is BUILT HERE, inside
 #                                         the running guest, the first time an image has none -- see
 #                                         build_framework (tools: packages/lepton-framework).
-#   ~/.local/share/novadeck-android/props-<ver>/  build.prop copies presenting a certified Pixel 5
+#   ~/.local/share/novadeck-android/props-<ver>-sdk<N>/  build.prop copies presenting a certified Pixel 5
 #                                         build, generated from the installed Lepton at start.
 # plus the host's /dev/input (gamepads -- Lepton's guest has no evdev of its own) and the identity
 # Lepton writes into its runtime props.
@@ -244,13 +244,41 @@ image_version() {
   return 0
 }
 
+# The name of everything built or generated per image: its version AND its guest SDK. Lepton's
+# Android 11 image (app 3029110) and Android 14 image (Lepton 14) are both called v3.0.3, so the
+# version alone would hand one guest the other's services.jar.
+image_key() {
+  local ver sdk
+  ver="$(image_version)"
+  sdk="$(guest_sdk)"
+  [[ -n "$ver" && "$sdk" =~ ^[0-9]+$ ]] && echo "${ver}-sdk${sdk}"
+  return 0
+}
+
+# State from before image_key, named by the version only. Only an SDK-30 guest could have produced
+# it (the fix's tools target API 30, the props are generated for SDK 30 only), so a fix or a failed
+# build is renamed to its SDK-30 key, never rebuilt; the props are cheap and simply regenerated.
+adopt_unkeyed_state() {
+  local d base
+  for d in "${FW_DIR}"/lepton-* "${SYS}"/props-*; do
+    [[ -e "$d" ]] || continue
+    base="${d##*/}"
+    [[ "$base" =~ -sdk[0-9]+(\.failed)?$ || "$base" == *.part || "$base" == *.log ]] && continue
+    case "$base" in
+      props-*) rm -rf "$d" ;;
+      *.failed) mv -n "$d" "${d%.failed}-sdk30.failed" ;;
+      *) [[ -d "$d" ]] && mv -n "$d" "${d}-sdk30" ;;
+    esac
+  done
+}
+
 # Whether this start should build the fix: the tools target this guest's SDK, and there is neither
 # a fix nor a failed attempt for its image.
 framework_wanted() {
-  local ver
-  ver="$(image_version)"
-  [[ -n "$ver" && "$(guest_sdk)" == "$(cat "${FW_TOOLS}/api" 2>/dev/null)" ]] || return 1
-  [[ ! -d "${FW_DIR}/lepton-${ver}" && ! -f "${FW_DIR}/lepton-${ver}.failed" ]]
+  local key
+  key="$(image_key)"
+  [[ -n "$key" && "$(guest_sdk)" == "$(cat "${FW_TOOLS}/api" 2>/dev/null)" ]] || return 1
+  [[ ! -d "${FW_DIR}/lepton-${key}" && ! -f "${FW_DIR}/lepton-${key}.failed" ]]
 }
 
 # ART run from podman exec has none of init's environment: no PATH to the ART apex, no boot class
@@ -331,9 +359,10 @@ build_framework() {
 # command substitution, so it cannot set variables for the caller -- cmd_daemon derives
 # NOVADECK_ANDROID_PROPS from the same guest_sdk test.
 overlay_dirs() {
-  local ver sdk dirs=()
+  local ver sdk key dirs=()
   ver="$(cat "${LEPTON_DIR}/images/version.txt" 2>/dev/null || true)"
   sdk="$(guest_sdk)"
+  key="$(image_key)"
   if [[ -d "${OVERLAY_ROOT}/sdk${sdk}" ]]; then
     dirs+=("${OVERLAY_ROOT}/sdk${sdk}")
   else
@@ -341,19 +370,19 @@ overlay_dirs() {
         "for SDK $(cd "$OVERLAY_ROOT" 2>/dev/null && compgen -G 'sdk*' | sed 's/^sdk//' | paste -sd, || echo none) only," \
         "so Android starts WITHOUT Play"
   fi
-  if [[ -d "${FW_DIR}/lepton-${ver}" ]]; then
-    dirs+=("${FW_DIR}/lepton-${ver}")
+  if [[ -n "$key" && -d "${FW_DIR}/lepton-${key}" ]]; then
+    dirs+=("${FW_DIR}/lepton-${key}")
   elif framework_wanted; then
-    say "no framework fix for Lepton image ${ver} yet; building it on this start (about a minute)"
-  elif [[ -f "${FW_DIR}/lepton-${ver}.failed" ]]; then
-    say "building the framework fix for Lepton image ${ver} failed before (${FW_DIR}/lepton-${ver}.failed;" \
+    say "no framework fix for Lepton image ${key} yet; building it on this start (about a minute)"
+  elif [[ -n "$key" && -f "${FW_DIR}/lepton-${key}.failed" ]]; then
+    say "building the framework fix for Lepton image ${key} failed before (${FW_DIR}/lepton-${key}.failed;" \
         "delete it to retry); apps that need the services Lepton strips (keyboard, clipboard, auth) may crash"
   else
     say "the framework fix targets Android SDK $(cat "${FW_TOOLS}/api" 2>/dev/null || echo '(none)'), and Lepton's image" \
         "${ver:-(unknown)} is SDK ${sdk:-(unknown)}; apps that need the services Lepton strips may crash"
   fi
   if [[ "$sdk" == 30 ]]; then
-    dirs+=("$(props_overlay "${ver:-unknown}")")
+    dirs+=("$(props_overlay "${key:-unknown}")")
   fi
   echo "${dirs[*]}"
 }
@@ -611,6 +640,7 @@ cmd_daemon() {
   ensure_lepton
   patch_lepton
   mkdir -p "${SYS}/app" "${SYS}/data" "${SYS}/shadercache/fozpipelinesv6"
+  adopt_unkeyed_state
   # Present a 2D screen: a Steam launch otherwise runs the guest headless.
   touch "${SYS}/app/lepton-show-flatscreen"
   rm -f "$READY"
@@ -636,7 +666,7 @@ cmd_daemon() {
   # booted, then boot again onto it. Same unit throughout, so a caller waiting in ensure_android
   # keeps waiting instead of seeing the unit go inactive.
   if framework_wanted; then
-    ver="$(image_version)"
+    ver="$(image_key)"
     build_framework "$ver"
     if [[ -d "${FW_DIR}/lepton-${ver}" ]]; then
       kill -TERM "$LEPTON_PID" 2>/dev/null || true
@@ -875,5 +905,6 @@ case "${1:-}" in
   idle-stop) cmd_idle_stop ;;
   setup) cmd_setup ;;
   framework-steps) framework_steps "$2" "$3" ;;  # internal: build_framework's worker
+  overlay-dirs) adopt_unkeyed_state; overlay_dirs ;;  # internal: what a start would mount (tests, diagnosis)
   *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

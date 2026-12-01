@@ -122,6 +122,26 @@ printf '%s\n' "$base" | sed 's|^    # namespaces$|    # novadeck-android: stay i
 grep -q 'stay in the service cgroup' "$L/liblepton/mounting.sh" || bad "could not build the old patched copy"
 check_cgroup_edit "a copy patched by the previous novadeck-android"
 
+# Lepton writes the device model into its runtime props on every start: the certified identity's
+# model for the guest's SDK (NOVADECK_ANDROID_MODEL), not a hard-coded Pixel 5. A copy the previous
+# novadeck-android patched is upgraded in place.
+props_base='set_props() {
+    props_echo "ro.product.model=Lepton"
+    props_echo "ro.product.manufacturer=Valve"
+}'
+lepton_props() {  # MODEL -> the two props the patched set_props writes
+    ( props_echo() { printf '%s;' "$1"; }; NOVADECK_ANDROID_PROPS=1 NOVADECK_ANDROID_MODEL="$1"
+      source "$L/liblepton/properties.sh"; set_props )
+}
+printf '%s\n' "$props_base" >"$L/liblepton/properties.sh"; HOME="$H" bash "$RUNTIME" patch-lepton 2>/dev/null
+first="$(lepton_props 'Pixel 8')"
+printf '%s\n' "$props_base" | sed 's|^    props_echo "ro.product.model=Lepton"$|    # novadeck-android: certified identity\n    if [[ -n "${NOVADECK_ANDROID_PROPS:-}" ]]; then\n        props_echo "ro.product.model=Pixel 5"\n        props_echo "ro.product.manufacturer=Google"\n    else\n&|; s|^    props_echo "ro.product.manufacturer=Valve"$|&\n    fi|' \
+    >"$L/liblepton/properties.sh"
+HOME="$H" bash "$RUNTIME" patch-lepton 2>/dev/null
+[[ $first == "ro.product.model=Pixel 8;ro.product.manufacturer=Google;" && "$(lepton_props 'Pixel 8')" == "$first" \
+   && "$(grep -c 'novadeck-android: certified identity' "$L/liblepton/properties.sh")" == 1 ]] \
+    && ok "Lepton's runtime model is the identity's (Pixel 8 on 14), on a stock and an already-patched copy" \
+    || bad "Lepton runtime props: stock '$first', upgraded '$(lepton_props 'Pixel 8')'"
 # DNS on an Android 14 guest: Lepton's generated ipconfig.txt also goes over the tethering module's
 # copy (apexdata), which Lepton 14's bake ships stale; an SDK-30 guest's mounts are Valve's alone.
 cat >>"$L/liblepton/mounting.sh" <<'MOUNTS'
@@ -205,10 +225,11 @@ grep -qF 'payload.pin:out payload-sdk34.pin:out-sdk34' "$ASSEMBLE" \
     && ok "the assembler stages both sets, each under its own sdk<N>" || bad "the assembler does not stage the SDK-34 set"
 grep -qF '"$PIN" "$PIN34"' "$ROOT/packages/android-gapps/build.sh" && grep -qF 'payload-sdk34.pin' "$MAKEFILE" \
     && ok "an edit to payload-sdk34.pin rebuilds the payload" || bad "payload-sdk34.pin is not an input of the payload build"
-# The props spoof presents an Android 11 build; it must only ever go into the guest SDK it names.
-grep -q '\[\[ "\$sdk" == 30 \]\]' "$RUNTIME" && [[ $sdk == 30 ]] \
-    && ok "the Pixel 5 / Android 11 identity is applied to an SDK-30 guest only" \
-    || bad "the identity spoof and the payload SDK disagree"
+# Each certified identity is a build of the SAME Android release as the guest it goes into.
+ids="$(awk '/^identity\(\) \{/,/^\}/' "$RUNTIME")"
+grep -qE '^ +30\) echo "google/[a-z]+/[a-z]+:11/' <<<"$ids" && grep -qE '^ +34\) echo "google/[a-z]+/[a-z]+:14/' <<<"$ids" \
+    && ok "the certified identities are Android 11's for SDK 30 and Android 14's for SDK 34" \
+    || bad "an identity names another Android release than its SDK's"
 # Staged where only the shared container sees it -- never into the guestos slot.
 grep -q '^shared_root="usr/share/novadeck-android"$' "$ASSEMBLE" \
     && ok "Play is staged under /usr/share/novadeck-android" || bad "the shared payload root moved"
@@ -302,15 +323,35 @@ dirs="$(HOME="$H" bash "$RUNTIME" overlay-dirs 2>/dev/null)"
 [[ " $dirs " != *"sdk30"* ]] \
     && ok "an SDK-34 guest named v3.0.3 gets neither the SDK-30 fix nor the SDK-30 props" \
     || bad "the SDK-34 guest was handed SDK-30 state: $dirs"
-# The density is every guest's; the Pixel 5 identity only the SDK-30 guest's.
+# The density is every guest's; each guest gets the certified identity of its own Android: the
+# Pixel 5's Android 11 build, the Pixel 8's Android 14 one (AP2A.240805.005, Lepton 14's release).
 P30="$S/props-v3.0.3-sdk30"; P34="$S/props-v3.0.3-sdk34"
 [[ " $dirs " == *" $P34 "* && "$(grep -c '^ro\.sf\.lcd_density=320$' "$P34/vendor/build.prop" 2>/dev/null)" == 1 ]] \
     && ok "an SDK-34 guest gets the 320 dpi density" || bad "SDK-34 density: dirs=$dirs"
-[[ ! -e "$P34/system/build.prop" ]] && ! grep -q 'Pixel 5\|redfin' "$P34/vendor/build.prop" \
-    && ok "an SDK-34 guest gets no Pixel 5 / Android 11 identity" || bad "the SDK-34 props carry the Android 11 identity"
+grep -qx 'ro.build.fingerprint=google/shiba/shiba:14/AP2A.240805.005/12025142:user/release-keys' "$P34/system/build.prop" \
+    && grep -qx 'ro.product.vendor.model=Pixel 8' "$P34/vendor/build.prop" \
+    && ! grep -q 'Pixel 5\|redfin' "$P34/system/build.prop" "$P34/vendor/build.prop" \
+    && ok "an SDK-34 guest presents the Pixel 8's Android 14 build, not the Pixel 5's" \
+    || bad "SDK-34 identity: $(grep -h 'fingerprint\|model' "$P34/system/build.prop" "$P34/vendor/build.prop" 2>&1 | paste -sd' ')"
 grep -q '^ro\.product\.vendor\.model=Pixel 5$' "$P30/vendor/build.prop" \
     && [[ "$(grep -c '^ro\.sf\.lcd_density=320$' "$P30/vendor/build.prop")" == 1 ]] \
     && ok "an SDK-30 guest keeps both the identity and the density" || bad "the SDK-30 props lost the identity or the density"
+# The Android 11 set is byte-for-byte what the committed runtime generates, so a container that
+# checked in as that Pixel 5 sees no change (only .rev, the regeneration marker, moves).
+HB="$TMP/byte"; LB="$HB/.local/share/Steam/steamapps/common/Lepton/images"
+mkdir -p "$LB/rootfs/system/product" "$LB/rootfs/vendor"; echo v3.0.3 >"$LB/version.txt"
+printf '%s\n' 'ro.build.version.sdk=30' 'ro.build.fingerprint=Valve/lepton/lepton:11/RQ3A/eng:userdebug/test-keys' \
+    'ro.build.tags=test-keys' 'ro.product.system.brand=Valve' 'ro.product.system.model=Lepton' \
+    'ro.build.version.incremental=eng.1' 'ro.build.description=lepton-userdebug' 'ro.build.version.security_patch=2021-01-01' \
+    >"$LB/rootfs/system/build.prop"
+printf '%s\n' 'ro.product.product.name=lepton' >"$LB/rootfs/system/product/build.prop"
+printf '%s\n' 'ro.product.vendor.manufacturer=Valve' 'ro.product.vendor.device=lepton' >"$LB/rootfs/vendor/build.prop"
+git -C "$ROOT" show HEAD:rootfs/overlay/usr/bin/novadeck-android >"$TMP/runtime.head"
+HOME="$HB" bash "$TMP/runtime.head" overlay-dirs >/dev/null 2>&1; mv "$HB/.local/share/novadeck-android" "$TMP/byte.head"
+HOME="$HB" bash "$RUNTIME" overlay-dirs >/dev/null 2>&1
+diff -r -x .rev "$TMP/byte.head/props-v3.0.3-sdk30" "$HB/.local/share/novadeck-android/props-v3.0.3-sdk30" >/dev/null \
+    && ok "the Android 11 identity is byte-for-byte the committed one" \
+    || bad "the SDK-30 props changed: $(diff -r -x .rev "$TMP/byte.head/props-v3.0.3-sdk30" "$HB/.local/share/novadeck-android/props-v3.0.3-sdk30" | head -4 | paste -sd' ')"
 rm -rf "$P34"; echo 'ro.sf.lcd_density=180' >>"$LD/images/rootfs/vendor/build.prop"   # an image that sets its own
 HOME="$H" bash "$RUNTIME" overlay-dirs >/dev/null 2>&1
 [[ "$(grep -c '^ro\.sf\.lcd_density=' "$P34/vendor/build.prop")" == 1 ]] && grep -qx 'ro.sf.lcd_density=320' "$P34/vendor/build.prop" \

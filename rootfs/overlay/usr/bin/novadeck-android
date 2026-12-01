@@ -26,8 +26,9 @@
 #                                         Tied to one exact Lepton image, so it is BUILT HERE, inside
 #                                         the running guest, the first time an image has none -- see
 #                                         build_framework (tools: packages/lepton-framework).
-#   ~/.local/share/novadeck-android/props-<ver>-sdk<N>/  build.prop copies presenting a certified Pixel 5
-#                                         build, generated from the installed Lepton at start.
+#   ~/.local/share/novadeck-android/props-<ver>-sdk<N>/  build.prop copies presenting a certified Pixel
+#                                         build of the guest's own Android release, generated from
+#                                         the installed Lepton at start.
 # plus the host's /dev/input (gamepads -- Lepton's guest has no evdev of its own) and the identity
 # Lepton writes into its runtime props.
 #
@@ -244,61 +245,80 @@ patch("liblepton/mounting.sh",
       '    for OVERLAY in "${LEPTON_OVERLAY}" "${GUESTOS_OVERLAY}" ${NOVADECK_ANDROID_OVERLAY:-}; do\n')
 
 # Lepton writes model/manufacturer into its runtime props on every start. Match the identity in the
-# generated build.props, or Google sees a Pixel 5 fingerprint on a "Valve Lepton" and refuses the
-# device again.
+# generated build.props (NOVADECK_ANDROID_MODEL, the guest SDK's: see identity), or Google sees a
+# Pixel fingerprint on a "Valve Lepton" and refuses the device again.
 patch("liblepton/properties.sh",
       '    props_echo "ro.product.model=Lepton"\n'
       '    props_echo "ro.product.manufacturer=Valve"\n',
       '    # novadeck-android: certified identity\n'
       '    if [[ -n "${NOVADECK_ANDROID_PROPS:-}" ]]; then\n'
-      '        props_echo "ro.product.model=Pixel 5"\n'
+      '        props_echo "ro.product.model=${NOVADECK_ANDROID_MODEL:-Pixel 5}"\n'
       '        props_echo "ro.product.manufacturer=Google"\n'
       '    else\n'
       '    props_echo "ro.product.model=Lepton"\n'
       '    props_echo "ro.product.manufacturer=Valve"\n'
-      '    fi\n')
+      '    fi\n',
+      was=('    # novadeck-android: certified identity\n'
+           '    if [[ -n "${NOVADECK_ANDROID_PROPS:-}" ]]; then\n'
+           '        props_echo "ro.product.model=Pixel 5"\n'
+           '        props_echo "ro.product.manufacturer=Google"\n'
+           '    else\n'
+           '    props_echo "ro.product.model=Lepton"\n'
+           '    props_echo "ro.product.manufacturer=Valve"\n'
+           '    fi\n',))
 EOF
 }
 
-# Google refuses Play sign-in on an uncertified build ("This device isn't Play Protect certified"),
-# and Lepton identifies as a userdebug test-keys build. These present the certified Pixel 5 build of
-# the SAME Android 11 release instead -- which is why that identity goes into an SDK-30 guest only;
-# any other guest gets its own vendor build.prop with the density alone.
-# Generated from the installed Lepton so they follow its updates; bump PROPS_REV when a value changes.
-# ro.build.type stays Lepton's userdebug: with "user" the vendor interface check fails and "Android
-# System: there's an internal problem with your device" appears on every start.
-PROPS_REV=2
-PROPS_FP=google/redfin/redfin:11/RQ3A.211001.001/7641976:user/release-keys
+# Google refuses Play sign-in on an uncertified build ("This device isn't Play Protect certified")
+# and Play hides apps from it ("This app won't work for your device"), and Lepton identifies as a
+# userdebug test-keys build. These present a certified Pixel build of the SAME Android release as
+# the guest instead, one per guest SDK; a guest without one gets its vendor build.prop with the
+# density alone. Generated from the installed Lepton so they follow its updates; bump PROPS_REV when
+# a value changes. ro.build.type stays Lepton's userdebug: with "user" the vendor interface check
+# fails and "Android System: there's an internal problem with your device" appears on every start.
+PROPS_REV=3
+# SDK -> fingerprint|model|device|incremental|security patch. Android 14's is the Pixel 8 build of
+# Lepton 14's own release, AP2A.240805.005, as Google's Pixel binary transparency log lists it
+# (developers.google.com/android/binary_transparency/image_info.txt).
+identity() {
+  case "$1" in
+    30) echo "google/redfin/redfin:11/RQ3A.211001.001/7641976:user/release-keys|Pixel 5|redfin|7641976|2021-10-05" ;;
+    34) echo "google/shiba/shiba:14/AP2A.240805.005/12025142:user/release-keys|Pixel 8|shiba|12025142|2024-08-05" ;;
+  esac
+}
 # Lepton sets no density, so the display HAL falls back to 180 dpi and Android's UI is a fraction of
 # its size on a 6" 1080p panel. 320 gives a phone layout (540 dp wide).
 LCD_DENSITY=320
 props_overlay() {
-  local ver="$1" sdk="$2" src="${LEPTON_DIR}/images/rootfs" out f
+  local ver="$1" sdk="$2" src="${LEPTON_DIR}/images/rootfs" out f id fp model device incr patch rel bid
   out="${SYS}/props-${ver}"
   if [[ "$(cat "$out/.rev" 2>/dev/null)" != "$PROPS_REV" ]]; then
     rm -rf "$out"
-    if [[ "$sdk" != 30 && -f "$src/vendor/build.prop" ]]; then
+    id="$(identity "$sdk")"
+    if [[ -z "$id" && -f "$src/vendor/build.prop" ]]; then
       install -Dm0644 "$src/vendor/build.prop" "$out/vendor/build.prop"
     fi
-    [[ "$sdk" == 30 ]] && for f in system/build.prop system/system_ext/build.prop system/product/build.prop \
+    IFS='|' read -r fp model device incr patch <<<"$id"
+    rel="${fp#*:}"; rel="${rel%%/*}"; bid="${fp#*:*/}"; bid="${bid%%/*}"   # "11", "RQ3A.211001.001"
+    [[ -n "$id" ]] && for f in system/build.prop system/system_ext/build.prop system/product/build.prop \
         vendor/build.prop vendor/odm/etc/build.prop; do
       [[ -f "$src/$f" ]] || continue
       mkdir -p "$out/${f%/*}"
       sed -E \
-        -e "s#^(ro\.([a-z_]+\.)?build\.fingerprint)=.*#\1=${PROPS_FP}#" \
-        -e "s#^(ro\.bootimage\.build\.fingerprint)=.*#\1=${PROPS_FP}#" \
+        -e "s#^(ro\.([a-z_]+\.)?build\.fingerprint)=.*#\1=${fp}#" \
+        -e "s#^(ro\.bootimage\.build\.fingerprint)=.*#\1=${fp}#" \
         -e 's#^(ro\.([a-z_]+\.)?build\.tags)=.*#\1=release-keys#' \
         -e 's#^(ro\.product\.([a-z_]+\.)?brand)=.*#\1=google#' \
         -e 's#^(ro\.product\.([a-z_]+\.)?manufacturer)=.*#\1=Google#' \
-        -e 's#^(ro\.product\.([a-z_]+\.)?model)=.*#\1=Pixel 5#' \
-        -e 's#^(ro\.product\.([a-z_]+\.)?(name|device))=.*#\1=redfin#' \
-        -e 's#^(ro\.build\.version\.incremental)=.*#\1=7641976#' \
-        -e 's#^(ro\.build\.description)=.*#\1=redfin-user 11 RQ3A.211001.001 7641976 release-keys#' \
-        -e 's#^(ro\.build\.version\.security_patch)=.*#\1=2021-10-05#' \
+        -e "s#^(ro\.product\.([a-z_]+\.)?model)=.*#\1=${model}#" \
+        -e "s#^(ro\.product\.([a-z_]+\.)?(name|device))=.*#\1=${device}#" \
+        -e "s#^(ro\.build\.version\.incremental)=.*#\1=${incr}#" \
+        -e "s#^(ro\.build\.description)=.*#\1=${device}-user ${rel} ${bid} ${incr} release-keys#" \
+        -e "s#^(ro\.build\.version\.security_patch)=.*#\1=${patch}#" \
         "$src/$f" >"$out/$f"
     done
-    if [[ -f "$out/system/build.prop" ]] && ! grep -q '^ro\.build\.fingerprint=' "$out/system/build.prop"; then
-      echo "ro.build.fingerprint=${PROPS_FP}" >>"$out/system/build.prop"
+    if [[ -n "$id" && -f "$out/system/build.prop" ]] && ! grep -q '^ro\.build\.fingerprint=' "$out/system/build.prop"; then
+      echo "ro.build.fingerprint=${fp}" >>"$out/system/build.prop"
     fi
     # Replaced where the image sets one, since the first ro. value read wins.
     if [[ -f "$out/vendor/build.prop" ]]; then
@@ -458,7 +478,7 @@ build_framework() {
 
 # The overlay list for this start, and a plain statement of anything missing from it. Runs in a
 # command substitution, so it cannot set variables for the caller -- cmd_daemon derives
-# NOVADECK_ANDROID_PROPS from the same guest_sdk test.
+# NOVADECK_ANDROID_PROPS from the same identity table.
 overlay_dirs() {
   local ver sdk key dirs=()
   ver="$(cat "${LEPTON_DIR}/images/version.txt" 2>/dev/null || true)"
@@ -752,9 +772,13 @@ LEPTON_PID=""
 start_android() {
   local overlays i
   overlays="$(overlay_dirs)"
-  NOVADECK_ANDROID_PROPS=""
-  [[ "$(guest_sdk)" == 30 ]] && NOVADECK_ANDROID_PROPS=1
-  export NOVADECK_ANDROID_OVERLAY="$overlays" NOVADECK_ANDROID_PROPS
+  # The certified identity's model for Lepton's runtime props (patch_lepton), when this SDK has one.
+  NOVADECK_ANDROID_PROPS="" NOVADECK_ANDROID_MODEL=""
+  if [[ -n "$(identity "$(guest_sdk)")" ]]; then
+    NOVADECK_ANDROID_PROPS=1
+    NOVADECK_ANDROID_MODEL="$(identity "$(guest_sdk)" | cut -d'|' -f2)"
+  fi
+  export NOVADECK_ANDROID_OVERLAY="$overlays" NOVADECK_ANDROID_PROPS NOVADECK_ANDROID_MODEL
   # Android 14 leaves /data/media at 0550, and Lepton removes and relinks media/0 (external
   # storage) on every start: without the owner's write bit back, every start after the first one on
   # 14 dies in that rm. Android sets its own mode again when it boots.

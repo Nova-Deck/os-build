@@ -134,7 +134,7 @@ if grep -rqsl 'Phonesky\|GmsCore\|GoogleServicesFramework' "$ROOT/rootfs/guestos
 else
     ok "nothing Google-owned is in the guestos slot"
 fi
-grep -q '^OVERLAY_ROOT=/usr/share/novadeck-android$' "$RUNTIME" \
+grep -qF 'OVERLAY_ROOT="${NOVADECK_ANDROID_OVERLAY_ROOT:-/usr/share/novadeck-android}"' "$RUNTIME" \
     && ok "the runtime reads the same root the assembler writes" \
     || bad "novadeck-android's OVERLAY_ROOT differs from the assembler's shared_root"
 grep -q 'ANDROID_GAPPS_STAMP) \$(LEPTON_FW_STAMP)' "$MAKEFILE" \
@@ -216,6 +216,39 @@ HOME="$H" bash "$RUNTIME" overlay-dirs >/dev/null 2>&1
 [[ -f "$S/framework/lepton-v3.0.3-sdk30.failed" && ! -e "$S/framework/lepton-v3.0.3.failed" ]] \
     && ok "an un-keyed failed build stays failed, under its SDK-30 name" \
     || bad "lepton-v3.0.3.failed was not renamed to lepton-v3.0.3-sdk30.failed"
+
+echo
+echo "which Lepton"
+# Lepton (3029110, Android 11) and Lepton 14 (5181730, Android 14) are separate Steam apps. Lepton 14
+# is picked only with a Play payload for its SDK in this build -- that first start is what moves the
+# container to it -- and a container that booted on 14 never goes back: 11 cannot read its /data.
+H="$TMP/pickhome"; C="$H/.local/share/Steam/steamapps/common"; S="$H/.local/share/novadeck-android"
+P="$TMP/payload"
+fake_lepton() {  # DIR SDK
+    mkdir -p "$1/images/rootfs/system"; printf '#!/bin/sh\n' >"$1/lepton"; chmod +x "$1/lepton"
+    echo v3.0.3 >"$1/images/version.txt"; echo "ro.build.version.sdk=$2" >"$1/images/rootfs/system/build.prop"
+}
+pick() { HOME="$H" NOVADECK_ANDROID_OVERLAY_ROOT="$P" bash "$RUNTIME" which-lepton 2>/dev/null; }
+fake_lepton "$C/Lepton" 30; mkdir -p "$P/sdk30"
+[[ "$(pick)" == "3029110 $C/Lepton" ]] && ok "Lepton alone: Lepton (3029110)" || bad "Lepton alone picked: $(pick)"
+fake_lepton "$C/Lepton 14" 34
+[[ "$(pick)" == "3029110 $C/Lepton" ]] \
+    && ok "Lepton 14 installed but no SDK-34 Play in this build: still Lepton (3029110)" \
+    || bad "no SDK-34 payload, yet picked: $(pick)"
+mkdir -p "$P/sdk34"
+[[ "$(pick)" == "5181730 $C/Lepton 14" ]] \
+    && ok "Lepton 14 installed and SDK-34 Play in this build: Lepton 14 (5181730)" \
+    || bad "with an SDK-34 payload picked: $(pick)"
+rm -rf "$P/sdk34" "$C/Lepton 14"; mkdir -p "$S"; echo 34 >"$S/data-sdk"
+[[ "$(pick)" == "5181730 $C/Lepton 14" ]] \
+    && ok "a container that booted on Android 14 stays on Lepton 14, even uninstalled or without its payload" \
+    || bad "a 14 container was moved back: $(pick)"
+rm -rf "$C"; echo 30 >"$S/data-sdk"
+[[ "$(pick)" == "3029110 $C/Lepton" ]] && ok "nothing installed: Lepton (3029110) is the one to install" \
+    || bad "nothing installed picked: $(pick)"
+grep -qF 'echo "$sdk" >"${SYS}/data-sdk"' "$RUNTIME" \
+    && ok "a finished boot records the SDK the shared /data now belongs to" \
+    || bad "nothing records which SDK the shared /data booted on"
 
 # restore-services.py inserts before the one anchor, exactly once, and a second run changes nothing.
 cat >"$TMP/SystemServer.smali" <<'SMALI'

@@ -43,9 +43,11 @@
 # Steam has re-added it under a new id.
 set -euo pipefail
 
-LEPTON_APPID=3029110
-LEPTON_DIR="${HOME}/.local/share/Steam/steamapps/common/Lepton"
-LEPTON="${LEPTON_DIR}/lepton"
+# Lepton (Android 11) and Lepton 14 (Android 14) are separate Steam apps; pick_lepton chooses.
+LEPTON11_APPID=3029110
+LEPTON11_DIR="${HOME}/.local/share/Steam/steamapps/common/Lepton"
+LEPTON14_APPID=5181730
+LEPTON14_DIR="${HOME}/.local/share/Steam/steamapps/common/Lepton 14"
 SYS="${HOME}/.local/share/novadeck-android"    # shared Android: data, icons, generated props, titles
 CTR=lepton-steamlaunch-novadeck-android
 UNIT=novadeck-android.service
@@ -57,7 +59,7 @@ PLAY_INFO=/usr/lib/novadeck/play-info
 STEAM_TITLE=/usr/lib/novadeck/steam-title
 META_DIR="${SYS}/meta"
 COLLECTION="Google Play"   # the library collection every title goes into
-OVERLAY_ROOT=/usr/share/novadeck-android
+OVERLAY_ROOT="${NOVADECK_ANDROID_OVERLAY_ROOT:-/usr/share/novadeck-android}"
 FW_TOOLS=/usr/lib/novadeck/android-framework
 FW_DIR="${SYS}/framework"
 # Launchable system apps that get a Steam title too.
@@ -67,6 +69,34 @@ IME=rkr.simplekeyboard.inputmethod/.latin.LatinIME
 
 say() { echo "novadeck-android: $*" >&2; }
 die() { say "$*"; exit 1; }
+
+# A Lepton's Android SDK level, read from its own image.
+sdk_of() {
+  sed -n 's/^ro\.build\.version\.sdk=//p' "$1/images/rootfs/system/build.prop" 2>/dev/null | head -n1
+}
+
+# Which Lepton runs the shared container. Lepton 14 once this build carries Google Play for its
+# SDK: that first start is the one that moves an Android 11 container to it. And a container that
+# booted on 14 stays there whatever is installed or shipped -- Android 11 cannot read a /data that
+# 14 has upgraded (ensure_lepton installs 14 again if it is gone). Otherwise Lepton, which is also
+# the one a first Play start installs.
+pick_lepton() {
+  local booted
+  booted="$(cat "${SYS}/data-sdk" 2>/dev/null || true)"
+  if [[ "$booted" =~ ^[0-9]+$ ]] && ((booted > 30)); then
+    echo 14
+  elif [[ -x "${LEPTON14_DIR}/lepton" && -d "${OVERLAY_ROOT}/sdk$(sdk_of "$LEPTON14_DIR")" ]]; then
+    echo 14
+  else
+    echo 11
+  fi
+}
+if [[ "$(pick_lepton)" == 14 ]]; then
+  LEPTON_APPID=$LEPTON14_APPID LEPTON_DIR=$LEPTON14_DIR
+else
+  LEPTON_APPID=$LEPTON11_APPID LEPTON_DIR=$LEPTON11_DIR
+fi
+LEPTON="${LEPTON_DIR}/lepton"
 
 ensure_lepton() {
   [[ -x "$LEPTON" ]] && return 0
@@ -80,10 +110,8 @@ ensure_lepton() {
   die "Lepton did not finish installing -- check Steam's Downloads page, then try again"
 }
 
-# The installed guest's Android SDK level, read from its own image.
-guest_sdk() {
-  sed -n 's/^ro\.build\.version\.sdk=//p' "${LEPTON_DIR}/images/rootfs/system/build.prop" 2>/dev/null | head -n1
-}
+# The chosen Lepton's Android SDK level.
+guest_sdk() { sdk_of "$LEPTON_DIR"; }
 
 # Idempotent edits to Steam's copy of Lepton, re-applied on every start because a Steam update
 # overwrites the tool. Each one is keyed on NOVADECK_ANDROID_OVERLAY, which only this service sets,
@@ -628,8 +656,14 @@ start_android() {
 
   "$LEPTON" waitforexitandrun &
   LEPTON_PID=$!
+  local sdk
   for ((i = 0; i < 150; i++)); do
-    [[ "$(asx "getprop sys.boot_completed" || true)" == 1 ]] && break
+    if [[ "$(asx "getprop sys.boot_completed" || true)" == 1 ]]; then
+      # The shared /data now belongs to this Android: pick_lepton never moves it back below it.
+      sdk="$(guest_sdk)"
+      [[ -n "$sdk" ]] && echo "$sdk" >"${SYS}/data-sdk"
+      break
+    fi
     kill -0 "$LEPTON_PID" 2>/dev/null || exit 1
     sleep 2
   done
@@ -906,5 +940,6 @@ case "${1:-}" in
   setup) cmd_setup ;;
   framework-steps) framework_steps "$2" "$3" ;;  # internal: build_framework's worker
   overlay-dirs) adopt_unkeyed_state; overlay_dirs ;;  # internal: what a start would mount (tests, diagnosis)
+  which-lepton) echo "$LEPTON_APPID $LEPTON_DIR" ;;   # internal: the Lepton a start would use
   *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

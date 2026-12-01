@@ -31,6 +31,7 @@ FW_BUILD="$ROOT/packages/lepton-framework/build.sh"
 COMPILE="$ROOT/packages/lepton-framework/compile-odex.sh"
 RESTORE="$ROOT/packages/lepton-framework/restore-services.py"
 REPACK="$ROOT/packages/lepton-framework/repack-jar.py"
+INPUTFIX="$ROOT/packages/lepton-framework/patch-inputreader.py"
 ASSEMBLE="$ROOT/rootfs/lib-assemble-storage.sh"
 KEYLAYOUT="$ROOT/rootfs/android-shared/system/usr/keylayout/Vendor_28de_Product_11ff.kl"
 MAKEFILE="$ROOT/Makefile"
@@ -40,7 +41,7 @@ ok()  { printf '  ok   %s\n' "$1"; PASS=$((PASS + 1)); }
 bad() { printf '  FAIL %s\n' "$1"; FAIL=$((FAIL + 1)); }
 
 for f in "$RUNTIME" "$URLHELPER" "$UNIT" "$SETUP_UNIT" "$PATCH" "$GS_PIN" "$GAPPS_PIN" "$FW_PIN" \
-         "$FW_BUILD" "$COMPILE" "$RESTORE" "$REPACK" "$ASSEMBLE" "$KEYLAYOUT" "$MAKEFILE"; do
+         "$FW_BUILD" "$COMPILE" "$RESTORE" "$REPACK" "$INPUTFIX" "$ASSEMBLE" "$KEYLAYOUT" "$MAKEFILE"; do
     [[ -f $f ]] || { echo "missing input: ${f:-0023 patch}" >&2; exit 1; }
 done
 
@@ -573,6 +574,119 @@ then
 else
     bad "repack-jar.py output is not stored/aligned, or the dex was not replaced"
 fi
+
+echo
+echo "gamepad axes on an Android 14 guest (patch-inputreader.py)"
+# Lepton 14's EventHub gives every device its Wayland pipes' axis ranges; the one path that asks the
+# kernel throws the answer away. The fixtures carry that path's real instruction words at their real
+# addresses (Lepton 14 v3.0.3, build 25772118), and WANT is the replacement as GNU as assembled it --
+# an oracle independent of the patcher's own encoder.
+python3 - "$TMP/ir" <<'PY'
+import os, struct, sys
+out = sys.argv[1]; os.makedirs(out, exist_ok=True)
+NOP = 0xd503201f
+FUNC, SIZE = 0x6e360, 868
+SYM = b"_ZNK7android8EventHub19getAbsoluteAxisInfoEiiPNS_19RawAbsoluteAxisInfoE"
+ORIG = [0x5288a009, 0x110102a8, 0x72b00309, 0xb94002c0, 0x2a090101, 0x910023e2, 0x94031f1e,
+        0x34000780, 0x394082c8, 0x910086ca, 0xf9401ac9, 0xb94002d6, 0x7200011f, 0x9a890154,
+        0x94031f12, 0xaa0003f7, 0xb9400006, 0xb0fffe61, 0x910fa021, 0xb0fffea2, 0x9102f042,
+        0x528000a0, 0x2a1503e3, 0xaa1403e4, 0x2a1603e5, 0x94031eff, 0xb94002e8, 0x4b0803f5,
+        0x17ffffbe]                                     # 0x6e570 .. 0x6e5e0
+WANT = [0x35000160, 0x2941a7e8, 0x2942afea, 0xb9401fec, 0x6b09011f, 0x1a9f07ed, 0x3900028d,
+        0x2900a688, 0x2901aa8b, 0xb900168c, 0x14000032, 0x94031f0e, 0xb9400008, 0x4b0803f5,
+        0x17ffffc5] + [NOP] * 7                         # 0x6e58c .. 0x6e5e0
+def elf(words, sym=SYM):
+    text = bytearray(0x6e700)
+    for a in range(FUNC, FUNC + SIZE, 4): struct.pack_into("<I", text, a, NOP)
+    for a, w in words.items(): struct.pack_into("<I", text, a, w)
+    dynstr = b"\0" + sym + b"\0"
+    dynsym = bytes(24) + struct.pack("<IBBHQQ", 1, 0x12, 0, 1, FUNC, SIZE)
+    stroff, symoff = len(text), len(text) + 0x100
+    shoff = symoff + 0x100
+    body = bytearray(shoff + 3 * 64)
+    body[:len(text)] = text
+    body[stroff:stroff + len(dynstr)] = dynstr
+    body[symoff:symoff + len(dynsym)] = dynsym
+    sh = [bytes(64),
+          struct.pack("<IIQQQQIIQQ", 0, 3, 0, stroff, stroff, len(dynstr), 0, 0, 1, 0),
+          struct.pack("<IIQQQQIIQQ", 0, 11, 2, symoff, symoff, len(dynsym), 1, 1, 8, 24)]
+    body[shoff:] = b"".join(sh)
+    eh = b"\x7fELF" + bytes([2, 1, 1]) + bytes(9)
+    eh += struct.pack("<HHIQQQIHHHHHH", 3, 183, 1, 0, 64, shoff, 0, 64, 56, 1, 64, 3, 0)
+    ph = struct.pack("<IIQQQQQQ", 1, 5, 0, 0, 0, len(body), len(body), 0x1000)
+    body[0:64] = eh; body[64:64 + 56] = ph
+    return bytes(body)
+def base():
+    w = {0x6e3ac: 0xaa0303f4,                           # mov x20, x3 -- outAxisInfo kept in x20
+         0x6e67c: 0x2a1f03f5, 0x6e680: 0x17ffff96}      # success: mov w21, wzr; b unlock
+    for i, x in enumerate(ORIG): w[0x6e570 + 4 * i] = x
+    return w
+open(f"{out}/good.so", "wb").write(elf(base()))
+fixed = base(); fixed[0x6e67c] = 0xb9000688              # success now stores the kernel's answer
+open(f"{out}/changed.so", "wb").write(elf(fixed))
+open(f"{out}/nosym.so", "wb").write(elf(base(), sym=b"_ZN7android5Other3fooEv"))
+open(f"{out}/notelf.so", "wb").write(b"not an ELF at all")
+with open(f"{out}/want", "w") as f:
+    f.write(" ".join(f"{w:08x}" for w in WANT))
+PY
+words_at() {  # FILE ADDR COUNT -> hex words
+    python3 -c 'import struct,sys; d=open(sys.argv[1],"rb").read(); a=int(sys.argv[2],16)
+print(" ".join(f"{w:08x}" for w in struct.unpack_from("<%dI" % int(sys.argv[3]), d, a)))' "$@"
+}
+IR="$TMP/ir"
+python3 "$INPUTFIX" "$IR/good.so" "$IR/good.out" >/dev/null; rc=$?
+[[ $rc -eq 0 && "$(words_at "$IR/good.out" 0x6e58c 22)" == "$(cat "$IR/want")" ]] \
+    && ok "the discarded ioctl result now reaches outAxisInfo (words as GNU as assembles them)" \
+    || bad "patched words (rc=$rc): $(words_at "$IR/good.out" 0x6e58c 22 2>&1 | head -c 200)"
+python3 - "$IR/good.so" "$IR/good.out" <<'PY' && ok "nothing outside the 22 rewritten words changes" \
+    || bad "the patch touched bytes outside 0x6e58c..0x6e5e3"
+import sys
+a, b = (open(p, "rb").read() for p in sys.argv[1:])
+assert len(a) == len(b)
+assert [i for i in range(len(a)) if a[i] != b[i] and not 0x6e58c <= i < 0x6e5e4] == []
+PY
+python3 "$INPUTFIX" "$IR/good.out" "$IR/twice.out" >/dev/null; rc=$?
+[[ $rc -eq 0 ]] && cmp -s "$IR/good.out" "$IR/twice.out" \
+    && ok "an already-patched library is recognised and copied unchanged" \
+    || bad "a second run (rc=$rc) did not reproduce the patched library"
+python3 "$INPUTFIX" "$IR/changed.so" "$IR/changed.out" >/dev/null 2>&1; rc=$?
+[[ $rc -eq 3 && ! -e "$IR/changed.out" ]] \
+    && ok "code that no longer has the discard is left alone (exit 3, no output)" \
+    || bad "a changed function was not refused: rc=$rc, output $( [[ -e $IR/changed.out ]] && echo written || echo absent)"
+python3 "$INPUTFIX" "$IR/nosym.so" "$IR/nosym.out" >/dev/null 2>&1; rc1=$?
+python3 "$INPUTFIX" "$IR/notelf.so" "$IR/notelf.out" >/dev/null 2>&1; rc2=$?
+[[ $rc1 -eq 1 && $rc2 -eq 1 && ! -e "$IR/nosym.out" && ! -e "$IR/notelf.out" ]] \
+    && ok "a library without the symbol, or not an aarch64 ELF, is an error with no output" \
+    || bad "bad inputs: nosym rc=$rc1, not-ELF rc=$rc2"
+# The runtime: the patched library rides in as an overlay for a newer guest only, regenerated when
+# Lepton's library changes, and a library the patcher cannot fix is reported, not mounted.
+H="$TMP/inhome"; LD="$H/.local/share/Steam/steamapps/common/Lepton"; S="$H/.local/share/novadeck-android"
+mkdir -p "$LD/images/rootfs/system/lib64" "$LD/images/rootfs/vendor"; echo v3.0.3 >"$LD/images/version.txt"
+echo 'ro.build.version.sdk=34' >"$LD/images/rootfs/system/build.prop"; : >"$LD/images/rootfs/vendor/build.prop"
+cp "$IR/good.so" "$LD/images/rootfs/system/lib64/libinputreader.so"
+dirs="$(HOME="$H" NOVADECK_ANDROID_INPUT_FIX="$INPUTFIX" bash "$RUNTIME" overlay-dirs 2>/dev/null)"
+IN="$S/input-v3.0.3-sdk34"
+[[ " $dirs " == *" $IN "* && "$(words_at "$IN/system/lib64/libinputreader.so" 0x6e58c 22 2>/dev/null)" == "$(cat "$IR/want")" ]] \
+    && ok "an SDK-34 guest mounts the patched libinputreader.so" || bad "SDK-34 input overlay: dirs=$dirs"
+[[ -z "$(find "$IN" -type f ! -path '*/system/lib64/libinputreader.so')" ]] \
+    && ok "the input overlay holds the library alone (Lepton binds every file in it into the guest)" \
+    || bad "stray files in the input overlay: $(find "$IN" -type f | paste -sd' ')"
+rev_before="$(cat "$IN.rev" 2>/dev/null)"
+cp "$INPUTFIX" "$TMP/patcher-v2.py"; echo '# a newer patcher' >>"$TMP/patcher-v2.py"
+HOME="$H" NOVADECK_ANDROID_INPUT_FIX="$TMP/patcher-v2.py" bash "$RUNTIME" overlay-dirs >/dev/null 2>&1
+[[ -n $rev_before && "$(cat "$IN.rev" 2>/dev/null)" != "$rev_before" && -f "$IN/system/lib64/libinputreader.so" ]] \
+    && ok "a changed patcher rebuilds the overlay (its hash is in the stamp)" \
+    || bad "the overlay was not rebuilt for a changed patcher"
+cp "$IR/changed.so" "$LD/images/rootfs/system/lib64/libinputreader.so"
+msg="$(HOME="$H" NOVADECK_ANDROID_INPUT_FIX="$INPUTFIX" bash "$RUNTIME" overlay-dirs 2>&1 >"$TMP/dirs")"
+[[ " $(cat "$TMP/dirs") " != *" $IN "* && ! -e "$IN" && $msg == *"gamepad"* ]] \
+    && ok "a changed library drops the old overlay and says the pads may not work" \
+    || bad "changed library: dirs=$(cat "$TMP/dirs") msg=${msg:0:160}"
+cp "$IR/good.so" "$LD/images/rootfs/system/lib64/libinputreader.so"
+echo 'ro.build.version.sdk=30' >"$LD/images/rootfs/system/build.prop"; rm -rf "$S"
+dirs="$(HOME="$H" NOVADECK_ANDROID_INPUT_FIX="$INPUTFIX" bash "$RUNTIME" overlay-dirs 2>/dev/null)"
+[[ " $dirs " != *"input-"* ]] && ok "an SDK-30 guest keeps its own EventHub (no input overlay)" \
+    || bad "the SDK-30 guest was given an input overlay: $dirs"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [[ $FAIL -eq 0 ]]

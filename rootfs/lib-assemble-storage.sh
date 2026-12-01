@@ -572,7 +572,8 @@ done
 echo "  staging the on-device framework-fix tools (/$fw_tools)"
 mkdir -p "$stage/$fw_tools"
 cp "$ROOT"/work/lepton-framework/out/{smali.dex.jar,baksmali.dex.jar,api} \
-   "$ROOT"/packages/lepton-framework/{restore-services.py,repack-jar.py,compile-odex.sh} "$stage/$fw_tools/"
+   "$ROOT"/packages/lepton-framework/{restore-services.py,repack-jar.py,compile-odex.sh,patch-inputreader.py} \
+   "$stage/$fw_tools/"
 chown -R 0:0 "$stage/$fw_tools"
 chmod 0755 "$stage/$fw_tools"
 chmod 0644 "$stage/$fw_tools"/*

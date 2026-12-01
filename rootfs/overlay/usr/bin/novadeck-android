@@ -340,6 +340,38 @@ props_overlay() {
   echo "$out"
 }
 
+# Gamepads in a newer guest. Lepton's Android 14 EventHub gives EVERY input device the axis ranges
+# of its Wayland input pipes (X/Y = the display size, every other axis invalid): right for the only
+# devices Lepton itself creates, wrong for the host pads sync_pads links in, whose d-pad, triggers
+# and right stick never register while the left stick reads off-scale. patch-inputreader.py makes
+# the one path that asks the kernel return the kernel's answer. It matches the code, not the file,
+# so a Lepton update keeps the fix while that code is unchanged and is reported when it is not.
+# An SDK-30 guest's EventHub reads real ranges already. Prints the overlay, or nothing.
+INPUT_FIX="${NOVADECK_ANDROID_INPUT_FIX:-${FW_TOOLS}/patch-inputreader.py}"
+input_overlay() {
+  local key="$1" sdk="$2" src="${LEPTON_DIR}/images/rootfs/system/lib64/libinputreader.so" out stamp err
+  [[ "$sdk" =~ ^[0-9]+$ ]] && ((sdk > 30)) || return 0
+  out="${SYS}/input-${key}"
+  [[ -f "$src" ]] || { say "Lepton image ${key} has no libinputreader.so; gamepads may not work in Android apps"; return 0; }
+  # Lepton's library and the patcher both decide the result: a change to either rebuilds it.
+  stamp="$(sha256sum "$src" "$INPUT_FIX" 2>/dev/null | cut -d' ' -f1 | paste -sd' ')"
+  if [[ "$(cat "${out}.rev" 2>/dev/null)" == "$stamp" && -f "${out}/system/lib64/libinputreader.so" ]]; then
+    echo "$out"
+    return 0
+  fi
+  rm -rf "$out" "${out}.rev"
+  # Kept beside the overlay, never in it: Lepton binds every file under an overlay into the guest.
+  if err="$(python3 "$INPUT_FIX" "$src" "${out}/system/lib64/libinputreader.so" 2>&1 >/dev/null)"; then
+    echo "$stamp" >"${out}.rev"
+    echo "$out"
+  else
+    rm -rf "$out"
+    say "Lepton image ${key}'s input library could not be fixed for gamepads (${err:-no detail});" \
+        "the d-pad, triggers and sticks may not work in Android apps"
+  fi
+  return 0
+}
+
 # --- the framework fix, built on the device ---------------------------------------------------
 #
 # Lepton comments SystemServer services out of services.jar (restore-services.py lists them), and
@@ -511,6 +543,8 @@ overlay_dirs() {
   fi
   # The density for every guest; the certified identity for an SDK-30 one only (props_overlay).
   [[ -n "$key" ]] && dirs+=("$(props_overlay "$key" "$sdk")")
+  local input
+  [[ -n "$key" ]] && input="$(input_overlay "$key" "$sdk")" && [[ -n "$input" ]] && dirs+=("$input")
   echo "${dirs[*]}"
 }
 

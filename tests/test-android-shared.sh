@@ -391,8 +391,18 @@ rm -rf "$P/sdk34" "$C/Lepton 14"; mkdir -p "$S"; echo 34 >"$S/data-sdk"
     && ok "a container that booted on Android 14 stays on Lepton 14, even uninstalled or without its payload" \
     || bad "a 14 container was moved back: $(pick)"
 rm -rf "$C"; echo 30 >"$S/data-sdk"
-[[ "$(pick)" == "3029110 $C/Lepton" ]] && ok "nothing installed: Lepton (3029110) is the one to install" \
+[[ "$(pick)" == "3029110 $C/Lepton" ]] && ok "nothing installed and no SDK-34 Play in this build: Lepton (3029110) is the one to install" \
     || bad "nothing installed picked: $(pick)"
+# With SDK-34 Play in the build, Lepton 14 is the one to use whether or not Steam has it yet --
+# ensure_lepton installs it, for a container moving from Lepton (data-sdk 30) and a new one alike.
+mkdir -p "$P/sdk34"; fake_lepton "$C/Lepton" 30
+[[ "$(pick)" == "5181730 $C/Lepton 14" ]] \
+    && ok "an Android 11 container with SDK-34 Play in the build moves to Lepton 14, not yet installed" \
+    || bad "not-installed Lepton 14 with an SDK-34 payload picked: $(pick)"
+rm -rf "$C" "$S/data-sdk"
+[[ "$(pick)" == "5181730 $C/Lepton 14" ]] && ok "a new container with SDK-34 Play in the build starts on Lepton 14" \
+    || bad "a new container picked: $(pick)"
+rm -rf "$P/sdk34"; echo 30 >"$S/data-sdk"
 # An existing container never recorded: only Lepton (Android 11) could have booted it.
 rm -f "$S/data-sdk"; mkdir -p "$S/data/baked/data_overlay/system"
 [[ "$(HOME="$H" bash "$RUNTIME" data-sdk 2>/dev/null)" == 30 ]] \

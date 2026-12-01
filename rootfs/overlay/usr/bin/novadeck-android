@@ -77,7 +77,8 @@ sdk_of() {
 }
 
 # Which Lepton runs the shared container. Lepton 14 once this build carries Google Play for its
-# SDK: that first start is the one that moves an Android 11 container to it. And a container that
+# SDK, whether or not Steam has it yet (ensure_lepton installs it): that first start is the one that
+# moves an Android 11 container to it, and a new container starts there. And a container that
 # booted on 14 stays there whatever is installed or shipped -- Android 11 cannot read a /data that
 # 14 has upgraded (ensure_lepton installs 14 again if it is gone). Otherwise Lepton, which is also
 # the one a first Play start installs.
@@ -94,13 +95,19 @@ data_sdk() {
   fi
   return 0
 }
+# Lepton 14's guest SDK: its image's when installed, Android 14's otherwise.
+lepton14_sdk() {
+  local s
+  s="$(sdk_of "$LEPTON14_DIR")"
+  echo "${s:-34}"
+}
 pick_lepton() {
   local booted
   booted="$(data_sdk)"
   if [[ -n "$booted" ]] && ((booted > 30)); then
     echo 14
-  elif [[ -x "${LEPTON14_DIR}/lepton" && -d "${OVERLAY_ROOT}/sdk$(sdk_of "$LEPTON14_DIR")" ]]; then
-    echo 14
+  elif [[ -d "${OVERLAY_ROOT}/sdk$(lepton14_sdk)" ]]; then
+    echo 14   # installed by ensure_lepton if Steam does not have it yet
   else
     echo 11
   fi
@@ -758,8 +765,8 @@ migrate_data() {
     use_lepton 11
     return 0
   fi
-  say "moving the shared Android from SDK ${from} to ${to}: bringing Android ${from}'s own baked" \
-      "data into the container, so Android ${to} upgrades all of it"
+  say "moving the shared Android from SDK ${from} to ${to}: bringing SDK ${from}'s own baked data" \
+      "into the container, so SDK ${to}'s Android upgrades all of it"
   python3 "$FLATTEN" "${LEPTON11_DIR}/sysbake" "$DATA_UPPER"
   MIGRATING_FROM="$from"
 }

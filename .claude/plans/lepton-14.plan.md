@@ -22,10 +22,10 @@ step 6 (the migration) is the real risk.
 
 ## Steps
 
-1. **Key the per-image state on the guest SDK too.** `framework/lepton-<ver>-sdk<N>` and
+1. **Key the per-image state on the guest SDK too.** (done) `framework/lepton-<ver>-sdk<N>` and
    `props-<ver>-sdk<N>`; an existing un-suffixed `lepton-<ver>` was necessarily built for SDK 30 (the
    build is gated on the tools' API), so it is renamed once, never rebuilt. Offline test first.
-2. **Pick the Lepton.** Lepton 14 when it is installed AND this build carries a Play payload for its
+2. **Pick the Lepton.** (done) Lepton 14 when it is installed AND this build carries a Play payload for its
    SDK; otherwise `3029110` (and the first Play start still installs `3029110`). Until step 3 ships a
    `sdk34` payload, nothing changes on any device.
 3. **A Play payload for SDK 34**: MindTheGapps 14 arm64, sha256-pinned, staged as `sdk34/` (keyboard
@@ -43,12 +43,20 @@ step 6 (the migration) is the real risk.
    own Android titles untouched. Then restore the backup and migrate again, to prove repeatability and
    the rollback.
 
+## Merge rule
+
+From step 3 on, a device with Lepton 14 installed picks it (step 2) and so MIGRATES its container. The
+branch does not merge before step 6's backup and restore exist and step 7 passed.
+
 ## Open questions
 
 - Does Android 14 accept an 11 `/data` with Google's apps swapped underneath (same packages, same
   signing key: an in-place update)? Step 7 answers it.
 - Does Google treat the new identity as a new device (Play Protect certification, sign-in prompt)?
 - Does Lepton 14's `sysbake` / baked `/data` handling collide with an existing shared `/data`?
+- Our `/usr/share/guestos/android` overlay (vendor Mesa built for the SDK-30 guest, the gfx props) is
+  bind-mounted by Lepton's own code into EVERY guest, Lepton 14 included, for Valve's own titles too,
+  already today. Step 5's stock 14 boot shows whether that Mesa works on Android 14.
 
 ## Risks
 

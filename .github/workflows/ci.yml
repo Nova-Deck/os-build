@@ -46,7 +46,9 @@ jobs:
       # asserting nothing on the only machine that runs it unattended. Install it so the case runs.
       # ffmpeg (+ ffprobe): tests/test-android-titles.sh has play-info compose the portrait capsule
       # with it, as the image does, and refuses to run without it rather than skip those checks.
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends grub-common ffmpeg
+      # attr (setfattr): own-bake restores Lepton's sysbake.xattrs before copying the bake, as the
+      # image does; without it the runtime falls back to a copy with no xattrs and the suite fails.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends grub-common ffmpeg attr
       # 354 checks over the update path: the initramfs READS the slot state, novadeck-bootctl
       # WRITES it, and the post-install hook drives both while reformatting a partition. Pure
       # shell against temp-dir sandboxes — no build, no container, no root, no device.

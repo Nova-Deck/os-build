@@ -8,7 +8,6 @@
 #   novadeck-android remove PACKAGE   uninstall (the Steam title has to be deleted by hand)
 #   novadeck-android enrich [PACKAGE] refetch a title's Play artwork and reapply it (all: every title)
 #   novadeck-android stop             shut Android down
-#   novadeck-android rollback         back to the data from before a move to a newer Android
 #
 # ONE SHARED ANDROID. A normal Steam launch of an Android title gets a fresh Lepton container whose
 # data is per-title; Play does not fit that, because everything it installs lives in ONE /data. So
@@ -80,8 +79,7 @@ sdk_of() {
 # SDK: that first start is the one that moves an Android 11 container to it. And a container that
 # booted on 14 stays there whatever is installed or shipped -- Android 11 cannot read a /data that
 # 14 has upgraded (ensure_lepton installs 14 again if it is gone). Otherwise Lepton, which is also
-# the one a first Play start installs. A move that failed (migrate.failed, see migrate_data) is not
-# retried until that marker is deleted.
+# the one a first Play start installs.
 DATA_UPPER="${SYS}/data/baked/data_overlay"   # the container's own layer of Lepton's /data overlay
 # The SDK of the Android the shared /data last booted on. A container from before data-sdk was
 # recorded can only have booted on Lepton (Android 11); an empty one has booted on nothing yet.
@@ -100,8 +98,6 @@ pick_lepton() {
   booted="$(data_sdk)"
   if [[ -n "$booted" ]] && ((booted > 30)); then
     echo 14
-  elif [[ -f "${SYS}/migrate.failed" ]]; then
-    echo 11
   elif [[ -x "${LEPTON14_DIR}/lepton" && -d "${OVERLAY_ROOT}/sdk$(sdk_of "$LEPTON14_DIR")" ]]; then
     echo 14
   else
@@ -723,88 +719,29 @@ sync_pads() {
 # Lepton mounts /data as an overlay: the tool's own bake (<tool>/sysbake) below, the container's data
 # above. A newer Lepton brings its own bake, so every file the container never modified would be the
 # new Android's afterwards -- Lepton 14's users/userlist.xml hid Lepton 11's, Android 14 skipped its
-# user upgrade and Play services crash-looped. So before the first boot on the newer Android the
-# data is backed up and the old bake is copied into the container's layer (android-flatten-data);
-# the new Android then boots over the whole old /data and runs its own upgrade. A first boot that
-# never completes puts the backup back and keeps the container on the old Lepton (migrate.failed).
-# The backup goes at the next start, once the new Android has booted; until then `rollback` puts
-# it back.
-FLATTEN=/usr/lib/novadeck/android-flatten-data
+# user upgrade and Play services crash-looped. So before the first boot on the newer Android the old
+# bake is copied into the container's layer (android-flatten-data), and the new Android boots over
+# the whole old /data and runs its own upgrade. No backup: a move works or it does not, and a backup
+# the user cannot bring back is only space.
+FLATTEN="${NOVADECK_ANDROID_FLATTEN:-/usr/lib/novadeck/android-flatten-data}"
 MIGRATING_FROM=""
-backup_of() { echo "${SYS}/data-sdk$1.tar"; }
 
 migrate_data() {
-  local from to need free
+  local from to
   from="$(data_sdk)"
   to="$(guest_sdk)"
   [[ -n "$from" && -n "$to" ]] && ((to > from)) || return 0
   # Only Lepton (Android 11) has booted a container below SDK 31 here; its bake is the lower dir.
+  # Without it the move would upgrade half a /data, so the container stays where it is.
   if [[ "$from" != 30 || ! -d "${LEPTON11_DIR}/sysbake" ]]; then
     say "the shared Android booted on SDK ${from} and Lepton's bake for it is not installed; staying there"
     use_lepton 11
     return 0
   fi
-  need="$(du -sb "${SYS}/data" | cut -f1)"
-  free="$(df --output=avail -B1 "$SYS" | tail -n1)"
-  if ((free < need + 512 * 1024 * 1024)); then
-    say "moving the shared Android to SDK ${to} backs its data up first ($((need >> 20)) MiB);" \
-        "only $((free >> 20)) MiB are free on ${SYS} -- staying on SDK ${from} for now"
-    use_lepton 11
-    return 0
-  fi
-  say "moving the shared Android from SDK ${from} to ${to}: backing its data up ($((need >> 20)) MiB)"
-  rm -f "$(backup_of "$from").part"
-  tar --xattrs --xattrs-include='*' --acls -C "$SYS" -cf "$(backup_of "$from").part" data
-  mv "$(backup_of "$from").part" "$(backup_of "$from")"
-  say "bringing Android ${from}'s own baked data into the container, so Android ${to} upgrades all of it"
+  say "moving the shared Android from SDK ${from} to ${to}: bringing Android ${from}'s own baked" \
+      "data into the container, so Android ${to} upgrades all of it"
   python3 "$FLATTEN" "${LEPTON11_DIR}/sysbake" "$DATA_UPPER"
   MIGRATING_FROM="$from"
-}
-
-# Put the pre-move backup back, keep the container on the old Android, and say so.
-undo_migration() {
-  local from="${MIGRATING_FROM:-30}"
-  kill -TERM "$LEPTON_PID" 2>/dev/null || true
-  wait "$LEPTON_PID" 2>/dev/null || true
-  restore_backup "$from"
-  : >"${SYS}/migrate.failed"
-  say "Android did not finish its first boot on the newer SDK; the data from SDK ${from} is back." \
-      "Delete ${SYS}/migrate.failed to try the move again"
-}
-
-restore_backup() {
-  local from="$1"
-  [[ -f "$(backup_of "$from")" ]] || die "no backup of the SDK ${from} data ($(backup_of "$from"))"
-  chmod -R u+w "${SYS}/data" 2>/dev/null || true
-  rm -rf "${SYS}/data"
-  tar --xattrs --xattrs-include='*' --acls -C "$SYS" -xf "$(backup_of "$from")"
-  echo "$from" >"${SYS}/data-sdk"
-}
-
-# Once the newer Android has booted the moved data, the backup is spent.
-drop_spent_backup() {
-  local b booted
-  booted="$(data_sdk)"
-  for b in "${SYS}"/data-sdk*.tar; do
-    [[ -f "$b" ]] || continue
-    if [[ -n "$booted" && "$b" != "$(backup_of "$booted")" ]]; then
-      rm -f "$b"
-      say "the shared Android runs on SDK ${booted}; its pre-move backup is removed"
-    fi
-  done
-}
-
-# novadeck-android rollback: back to the data from before the move, while that backup exists.
-cmd_rollback() {
-  local b from
-  b="$(compgen -G "${SYS}/data-sdk*.tar" | head -n1 || true)"
-  [[ -n "$b" ]] || die "no pre-move backup to roll back to"
-  from="${b##*/data-sdk}"; from="${from%.tar}"
-  systemctl --user stop "$UNIT" 2>/dev/null || true
-  restore_backup "$from"
-  rm -f "$b"
-  : >"${SYS}/migrate.failed"
-  say "the shared Android is back on its SDK ${from} data; delete ${SYS}/migrate.failed to move it again"
 }
 
 # --- commands ---------------------------------------------------------------------------------
@@ -836,17 +773,9 @@ start_android() {
       MIGRATING_FROM=""
       return 0
     fi
-    if ! kill -0 "$LEPTON_PID" 2>/dev/null; then
-      [[ -n "$MIGRATING_FROM" ]] && undo_migration
-      exit 1
-    fi
+    kill -0 "$LEPTON_PID" 2>/dev/null || exit 1
     sleep 2
   done
-  # Still booting after the wait: carry on as before, unless this boot is the move's first one.
-  if [[ -n "$MIGRATING_FROM" ]]; then
-    undo_migration
-    exit 1
-  fi
 }
 
 # novadeck-android.service body.
@@ -854,7 +783,6 @@ cmd_daemon() {
   ensure_lepton
   migrate_data
   ensure_lepton   # migrate_data may have kept the container on the older Lepton
-  drop_spent_backup
   patch_lepton
   mkdir -p "${SYS}/app" "${SYS}/data" "${SYS}/shadercache/fozpipelinesv6"
   adopt_unkeyed_state
@@ -1129,9 +1057,9 @@ case "${1:-}" in
   setup) cmd_setup ;;
   framework-steps) framework_steps "$2" "$3" ;;  # internal: build_framework's worker
   overlay-dirs) adopt_unkeyed_state; overlay_dirs ;;  # internal: what a start would mount (tests, diagnosis)
-  rollback) cmd_rollback ;;
   which-lepton) echo "$LEPTON_APPID $LEPTON_DIR" ;;   # internal: the Lepton a start would use
+  migrate-data) migrate_data ;;                       # internal: the move before a first newer boot (tests)
   data-sdk) data_sdk ;;                               # internal: the SDK the shared /data booted on
   patch-lepton) patch_lepton ;;                       # internal: apply the Lepton edits (tests)
-  *) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

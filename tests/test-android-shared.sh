@@ -352,28 +352,35 @@ rm -rf "$P/sdk34" "$C/Lepton 14"; mkdir -p "$S"; echo 34 >"$S/data-sdk"
 rm -rf "$C"; echo 30 >"$S/data-sdk"
 [[ "$(pick)" == "3029110 $C/Lepton" ]] && ok "nothing installed: Lepton (3029110) is the one to install" \
     || bad "nothing installed picked: $(pick)"
-# A move that failed (migrate.failed) keeps the container on Lepton until the marker is deleted.
-rm -f "$S/data-sdk"; mkdir -p "$S/data/baked/data_overlay/system"; : >"$S/migrate.failed"
-fake_lepton "$C/Lepton" 30; fake_lepton "$C/Lepton 14" 34; mkdir -p "$P/sdk34"
-[[ "$(pick)" == "3029110 $C/Lepton" ]] && ok "a failed move to Android 14 stays on Lepton (migrate.failed)" \
-    || bad "a failed move was retried: $(pick)"
-rm -f "$S/migrate.failed"; rm -rf "$C" "$P/sdk34"
 # An existing container never recorded: only Lepton (Android 11) could have booted it.
+rm -f "$S/data-sdk"; mkdir -p "$S/data/baked/data_overlay/system"
 [[ "$(HOME="$H" bash "$RUNTIME" data-sdk 2>/dev/null)" == 30 ]] \
     && ok "a container from before data-sdk counts as booted on Android 11" || bad "unrecorded data-sdk: '$(HOME="$H" bash "$RUNTIME" data-sdk 2>/dev/null)'"
 rm -rf "$S/data"
 [[ -z "$(HOME="$H" bash "$RUNTIME" data-sdk 2>/dev/null)" ]] \
     && ok "an empty container has booted on nothing yet" || bad "an empty container reports an SDK"
-# The move itself, in order: room checked, backup, the old bake flattened in, then the boot; a boot
-# that never completes restores the backup.
-mig="$(awk '/^migrate_data\(\) \{/,/^\}/' "$RUNTIME")"
-pos() { grep -n -m1 -F "$1" <<<"$mig" | cut -d: -f1; }
-p_room="$(pos 'df --output=avail')"; p_tar="$(pos 'tar --xattrs')"; p_flat="$(pos '"$FLATTEN"')"
-[[ -n $p_room && -n $p_tar && -n $p_flat && $p_room -lt $p_tar && $p_tar -lt $p_flat ]] \
-    && ok "a move checks for room, backs the data up, then flattens the old bake in" \
-    || bad "migrate_data order: room=$p_room backup=$p_tar flatten=$p_flat"
-grep -qF '[[ -n "$MIGRATING_FROM" ]] && undo_migration' "$RUNTIME" \
-    && ok "a move whose first boot never completes is undone" || bad "a failed first boot on the new Android keeps the moved data"
+# The move, run for real on a fake tree: Lepton 11 (with its bake) and Lepton 14 installed, a Play
+# payload for 14. The old bake comes in, the container's own files stay, and nothing else is written:
+# no backup (a move works or it does not; a backup the user cannot bring back is only space).
+H="$TMP/mighome"; C="$H/.local/share/Steam/steamapps/common"; S="$H/.local/share/novadeck-android"
+fake_lepton "$C/Lepton" 30; fake_lepton "$C/Lepton 14" 34; mkdir -p "$P/sdk34" "$C/Lepton/sysbake/system/users"
+echo old11 >"$C/Lepton/sysbake/system/users/userlist.xml"
+mkdir -p "$S/data/baked/data_overlay/system/users" "$S/data/baked/app_workdir/work" "$S/data/external"
+echo mine >"$S/data/baked/data_overlay/system/users/0.xml"; chmod 000 "$S/data/baked/app_workdir/work"
+out="$(HOME="$H" NOVADECK_ANDROID_OVERLAY_ROOT="$P" \
+    NOVADECK_ANDROID_FLATTEN="$ROOT/rootfs/overlay/usr/lib/novadeck/android-flatten-data" \
+    bash "$RUNTIME" migrate-data 2>&1)"; rc=$?
+[[ $rc == 0 && "$(cat "$S/data/baked/data_overlay/system/users/userlist.xml" 2>/dev/null)" == old11 \
+   && "$(cat "$S/data/baked/data_overlay/system/users/0.xml")" == mine ]] \
+    && ok "a move brings the old bake's userlist.xml in and keeps the container's 0.xml" \
+    || bad "migrate-data rc=$rc: $out"
+[[ -z "$(find "$S" -maxdepth 1 -newer "$C/Lepton/sysbake/system/users/userlist.xml" ! -name data ! -path "$S")" ]] \
+    && ok "a move writes nothing beside the container's data (no backup)" \
+    || bad "migrate-data wrote: $(find "$S" -maxdepth 1 -newer "$C/Lepton/sysbake/system/users/userlist.xml" ! -name data ! -path "$S")"
+chmod -R u+rwX "$S"; rm -rf "$H" "$P/sdk34"
+grep -qE 'backup|rollback|migrate\.failed' <(grep -v '^#' "$RUNTIME") \
+    && bad "the runtime still carries a backup, rollback or migrate.failed" \
+    || ok "no backup, rollback or migrate.failed left in the runtime"
 grep -qF 'echo "$sdk" >"${SYS}/data-sdk"' "$RUNTIME" \
     && ok "a finished boot records the SDK the shared /data now belongs to" \
     || bad "nothing records which SDK the shared /data booted on"

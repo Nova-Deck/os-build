@@ -1,0 +1,75 @@
+#!/usr/bin/python3
+"""CLI over novadeck_gamepad — JSON on stdout, errors as {"error": ...} with exit 1.
+
+  gamepad-calibration status                  pads, their axes, current and saved values
+  gamepad-calibration apply [inputN]          re-apply this unit's saved values (all pads, or the
+                                              one behind inputN: the udev-started unit's instance)
+  gamepad-calibration set AXIS V... [--device ID] [--preview]
+                                              write one axis (sticks: min center max deadzone,
+                                              triggers: rest full deadzone) and save it, or only
+                                              write it with --preview
+  gamepad-calibration revert                  drop unsaved writes: defaults, then the saved values
+  gamepad-calibration reset                   every pad back to its driver defaults, saved entries
+                                              deleted
+
+Values are in the pad's raw units (see `status` and calibration/raw). Consumers:
+novadeck-gamepad-calibration@.service (apply), the Novadeck Control Decky plugin's Controller
+tab and calibration page (the plugin backend runs as root, so the sysfs writes work), and an
+operator over SSH.
+"""
+
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import novadeck_gamepad  # noqa: E402
+
+
+def set_request(args):
+    device, preview, values = None, False, []
+    i = 0
+    while i < len(args):
+        if args[i] == "--device" and i + 1 < len(args):
+            device = args[i + 1]
+            i += 2
+            continue
+        if args[i] == "--preview":
+            preview = True
+        else:
+            values.append(args[i])
+        i += 1
+    if len(values) < 2:
+        raise RuntimeError("usage: set AXIS V... [--device ID] [--preview]")
+    try:
+        numbers = [int(v, 0) for v in values[1:]]
+    except ValueError as e:
+        raise RuntimeError("values must be integers: %s" % e) from e
+    request = {"axes": {values[0]: numbers}}
+    if device:
+        request["device"] = device
+    return request, preview
+
+
+def main(argv):
+    command = argv[1] if len(argv) > 1 else "status"
+    try:
+        if command == "status":
+            return novadeck_gamepad.status()
+        if command == "apply":
+            return {"applied": novadeck_gamepad.apply_saved(argv[2] if len(argv) > 2 else None)}
+        if command == "set":
+            request, preview = set_request(argv[2:])
+            return novadeck_gamepad.preview(request) if preview else novadeck_gamepad.save(request)
+        if command == "revert":
+            return novadeck_gamepad.revert()
+        if command == "reset":
+            return novadeck_gamepad.reset()
+        raise RuntimeError("unknown command: %s" % command)
+    except (RuntimeError, OSError) as e:
+        print(json.dumps({"error": str(e)}))
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    print(json.dumps(main(sys.argv)))

@@ -1,0 +1,20 @@
+# Re-applies this unit's saved stick/trigger calibration to one pad (%i = its input device, e.g.
+# input3). Started by SYSTEMD_WANTS from 70-novadeck-gamepad-calibration.rules whenever an input
+# device whose parent has a calibration/ group appears: at boot, and again when the input device is
+# re-added (InputPlumber re-triggers "add" when it hides the pad's node; a driver rebind creates a
+# new inputN). Writing the same values twice is harmless. Suspend needs nothing: the kernel keeps
+# the written values.
+#
+# The kernel's own defaults (compiled, DT, rest sampled at start-up) apply until this runs; a
+# write marks the axis custom, so the driver's rest sampling, if it lands later, no longer moves
+# it. The values are per UNIT and per pad (SoC serial + DT compatible in
+# /var/lib/novadeck/gamepad-calibration.json), so a card moved to another unit or board applies
+# nothing there. Default dependencies order it after local-fs for the state file; the Condition
+# keeps it a no-op (not a failure) on a unit that never calibrated.
+[Unit]
+Description=novadeck apply saved gamepad calibration to %i
+ConditionPathExists=/var/lib/novadeck/gamepad-calibration.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/novadeck/gamepad-calibration apply %i

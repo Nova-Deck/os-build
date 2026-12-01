@@ -1,0 +1,7 @@
+# Re-apply the saved stick/trigger calibration when a calibratable pad appears.
+#
+# The MCU pad drivers (kernel patch 0742's helper) create the calibration/ group on the input
+# device's parent BEFORE registering the input device, so it exists by the input "add" event.
+# systemd's own rules do not tag input devices, hence TAG+="systemd" for SYSTEMD_WANTS to reach it.
+ACTION=="add", SUBSYSTEM=="input", KERNEL=="input*", TEST=="device/calibration/axes", \
+  TAG+="systemd", ENV{SYSTEMD_WANTS}+="novadeck-gamepad-calibration@%k.service"

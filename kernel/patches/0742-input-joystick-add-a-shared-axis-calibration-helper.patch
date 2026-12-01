@@ -1,0 +1,589 @@
+From: Philippe Simons <simons.philippe@gmail.com>
+Subject: [PATCH] input: joystick: add a shared axis calibration helper
+
+The handheld gamepad drivers (rsinput, retroid, mangmi, mangmi-pocket-max,
+singleadc-joypad) each carried their own stick and trigger tuning: about thirty
+global module parameters per driver, an update_params flag that changed the
+absinfo from the report path under clients that already had the device open,
+and min/max values that declared a range without scaling to it. singleadc-joypad
+had a different scheme again (per-axis DT percentages).
+
+joypad-cal gives them one: the driver hands each raw sample, after its own
+orientation fix, to joypad_cal_report(), which maps it onto a fixed output range
+(sticks -32767..32767 on ABS_X/Y/RX/RY, triggers 0..32767 on ABS_Z/RZ) through a
+per-axis calibration in raw units:
+
+  stick    min center max deadzone   scaled per side, so an asymmetric stick
+                                     still reaches full scale both ways
+  trigger  rest full deadzone        full above or below rest
+
+The deadzone is rescaled past (no jump at its edge) and the output saturates.
+The absinfo is set once at probe and never changes, so a new calibration is
+invisible to clients that already opened the device.
+
+Defaults are compiled in each driver; DT may override them (joypad,axis-left-x =
+<min center max deadzone>, joypad,axis-left-trigger = <rest full deadzone>, ...).
+Userspace reads and writes the calibration in the driver device's sysfs group
+"calibration": axes, raw (the latest raw value per axis, world readable), one
+read-write file per axis, and reset. A driver that samples its rest point at
+start-up moves its defaults with joypad_cal_set_default_center(); an axis written
+from sysfs keeps its value.
+---
+ drivers/input/joystick/Kconfig      |   7 +
+ drivers/input/joystick/Makefile     |   1 +
+ drivers/input/joystick/joypad-cal.c | 443 ++++++++++++++++++++++++++++++++++++
+ include/linux/input/joypad-cal.h    |  67 ++++++
+ 4 files changed, 518 insertions(+)
+
+diff --git a/drivers/input/joystick/Kconfig b/drivers/input/joystick/Kconfig
+index 7755e5b45..6ce839626 100644
+--- a/drivers/input/joystick/Kconfig
++++ b/drivers/input/joystick/Kconfig
+@@ -16,6 +16,13 @@ menuconfig INPUT_JOYSTICK
+ 
+ if INPUT_JOYSTICK
+ 
++config JOYSTICK_PAD_CAL
++	tristate
++	help
++	  Shared stick and trigger calibration for handheld gamepad drivers:
++	  a fixed output range and a per-axis calibration in sysfs. Selected
++	  by the drivers that use it.
++
+ config JOYSTICK_ANALOG
+ 	tristate "Classic PC analog joysticks and gamepads"
+ 	select GAMEPORT
+diff --git a/drivers/input/joystick/Makefile b/drivers/input/joystick/Makefile
+index 9976f596a..e127858e4 100644
+--- a/drivers/input/joystick/Makefile
++++ b/drivers/input/joystick/Makefile
+@@ -5,6 +5,7 @@
+ 
+ # Each configuration option enables a list of files.
+ 
++obj-$(CONFIG_JOYSTICK_PAD_CAL)		+= joypad-cal.o
+ obj-$(CONFIG_JOYSTICK_A3D)		+= a3d.o
+ obj-$(CONFIG_JOYSTICK_ADC)		+= adc-joystick.o
+ obj-$(CONFIG_JOYSTICK_ADI)		+= adi.o
+diff --git a/drivers/input/joystick/joypad-cal.c b/drivers/input/joystick/joypad-cal.c
+new file mode 100644
+index 000000000..1a002d15e
+--- /dev/null
++++ b/drivers/input/joystick/joypad-cal.c
+@@ -0,0 +1,443 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Shared stick and trigger calibration for handheld gamepad drivers.
++ *
++ * Each axis has a compiled default from its driver, which the device tree may override:
++ *
++ *   joypad,axis-left-x = <min center max deadzone>;       (left-y, right-x, right-y alike)
++ *   joypad,axis-left-trigger = <rest full deadzone>;      (right-trigger alike)
++ *
++ * Cells are signed, in the driver's raw units. Userspace reads and sets the calibration in
++ * the driver device's sysfs group "calibration" (/sys/class/input/inputN/device/calibration):
++ *
++ *   axes            the axes this device has, in order, e.g. "left_x left_y right_x right_y"
++ *   raw             the latest raw value of each of those axes, same order (world readable,
++ *                   for a calibration tool to sample)
++ *   left_x ...      "min center max deadzone", read-write; a write is validated and takes
++ *   right_y         effect from the next sample, all four values at once
++ *   left_trigger    "rest full deadzone", read-write
++ *   right_trigger
++ *   reset           write anything: every axis back to its default
++ *
++ * A written calibration survives until reset or unbind; the driver's own re-centring of its
++ * defaults (joypad_cal_set_default_center()) no longer touches an axis written from sysfs.
++ */
++
++#include <linux/device.h>
++#include <linux/export.h>
++#include <linux/input.h>
++#include <linux/input/joypad-cal.h>
++#include <linux/kernel.h>
++#include <linux/math64.h>
++#include <linux/minmax.h>
++#include <linux/module.h>
++#include <linux/property.h>
++#include <linux/spinlock.h>
++#include <linux/sysfs.h>
++
++struct joypad_cal {
++	struct device *dev;
++	unsigned long axes;
++	spinlock_t lock;			/* def, cur, custom, raw */
++	struct joypad_cal_range def[JOYPAD_CAL_NR_AXES];
++	struct joypad_cal_range cur[JOYPAD_CAL_NR_AXES];
++	unsigned long custom;			/* axes written from sysfs */
++	int raw[JOYPAD_CAL_NR_AXES];
++};
++
++static const char * const joypad_cal_names[JOYPAD_CAL_NR_AXES] = {
++	[JOYPAD_CAL_LEFT_X]		= "left_x",
++	[JOYPAD_CAL_LEFT_Y]		= "left_y",
++	[JOYPAD_CAL_RIGHT_X]		= "right_x",
++	[JOYPAD_CAL_RIGHT_Y]		= "right_y",
++	[JOYPAD_CAL_LEFT_TRIGGER]	= "left_trigger",
++	[JOYPAD_CAL_RIGHT_TRIGGER]	= "right_trigger",
++};
++
++static const char * const joypad_cal_props[JOYPAD_CAL_NR_AXES] = {
++	[JOYPAD_CAL_LEFT_X]		= "joypad,axis-left-x",
++	[JOYPAD_CAL_LEFT_Y]		= "joypad,axis-left-y",
++	[JOYPAD_CAL_RIGHT_X]		= "joypad,axis-right-x",
++	[JOYPAD_CAL_RIGHT_Y]		= "joypad,axis-right-y",
++	[JOYPAD_CAL_LEFT_TRIGGER]	= "joypad,axis-left-trigger",
++	[JOYPAD_CAL_RIGHT_TRIGGER]	= "joypad,axis-right-trigger",
++};
++
++static const unsigned int joypad_cal_codes[JOYPAD_CAL_NR_AXES] = {
++	[JOYPAD_CAL_LEFT_X]		= ABS_X,
++	[JOYPAD_CAL_LEFT_Y]		= ABS_Y,
++	[JOYPAD_CAL_RIGHT_X]		= ABS_RX,
++	[JOYPAD_CAL_RIGHT_Y]		= ABS_RY,
++	[JOYPAD_CAL_LEFT_TRIGGER]	= ABS_Z,
++	[JOYPAD_CAL_RIGHT_TRIGGER]	= ABS_RZ,
++};
++
++static bool joypad_cal_is_trigger(enum joypad_cal_axis axis)
++{
++	return BIT(axis) & JOYPAD_CAL_TRIGGERS;
++}
++
++static bool joypad_cal_valid(enum joypad_cal_axis axis, const struct joypad_cal_range *r)
++{
++	if (r->deadzone < 0)
++		return false;
++	if (joypad_cal_is_trigger(axis))
++		return r->max != r->center &&
++		       r->deadzone < abs(r->max - r->center);
++	return r->min < r->center && r->center < r->max &&
++	       r->deadzone < min(r->center - r->min, r->max - r->center);
++}
++
++/* Scale `travel` past the deadzone onto 0..out over `span` raw units, saturating. */
++static int joypad_cal_scale(int travel, int deadzone, int span, int out)
++{
++	if (travel <= deadzone)
++		return 0;
++	if (travel >= span)
++		return out;
++	return div_s64((s64)(travel - deadzone) * out, span - deadzone);
++}
++
++static int joypad_cal_apply(enum joypad_cal_axis axis, const struct joypad_cal_range *r, int raw)
++{
++	int d;
++
++	if (joypad_cal_is_trigger(axis)) {
++		d = r->max > r->center ? raw - r->center : r->center - raw;
++		return joypad_cal_scale(d, r->deadzone, abs(r->max - r->center),
++					JOYPAD_CAL_TRIGGER_MAX);
++	}
++	d = raw - r->center;
++	if (d < 0)
++		return -joypad_cal_scale(-d, r->deadzone, r->center - r->min,
++					 JOYPAD_CAL_STICK_MAX);
++	return joypad_cal_scale(d, r->deadzone, r->max - r->center, JOYPAD_CAL_STICK_MAX);
++}
++
++/**
++ * joypad_cal_map - map one raw sample onto the axis' output range
++ * @cal: the device's calibration
++ * @axis: which axis
++ * @raw: the sample, in the driver's raw units after its orientation fix
++ *
++ * Also records @raw for the sysfs "raw" attribute. Any context.
++ */
++int joypad_cal_map(struct joypad_cal *cal, enum joypad_cal_axis axis, int raw)
++{
++	struct joypad_cal_range r;
++	unsigned long flags;
++
++	if (WARN_ON_ONCE(axis >= JOYPAD_CAL_NR_AXES || !(cal->axes & BIT(axis))))
++		return 0;
++
++	spin_lock_irqsave(&cal->lock, flags);
++	cal->raw[axis] = raw;
++	r = cal->cur[axis];
++	spin_unlock_irqrestore(&cal->lock, flags);
++
++	return joypad_cal_apply(axis, &r, raw);
++}
++EXPORT_SYMBOL_GPL(joypad_cal_map);
++
++/**
++ * joypad_cal_report - map one raw sample and report it on the axis' event code
++ * @cal: the device's calibration
++ * @input: the input device
++ * @axis: which axis (ABS_X, ABS_Y, ABS_RX, ABS_RY, ABS_Z or ABS_RZ)
++ * @raw: the sample, in the driver's raw units after its orientation fix
++ */
++void joypad_cal_report(struct joypad_cal *cal, struct input_dev *input,
++		       enum joypad_cal_axis axis, int raw)
++{
++	input_report_abs(input, joypad_cal_codes[axis], joypad_cal_map(cal, axis, raw));
++}
++EXPORT_SYMBOL_GPL(joypad_cal_report);
++
++/**
++ * joypad_cal_set_abs_params - declare the fixed output range of every calibrated axis
++ * @cal: the device's calibration
++ * @input: the input device, not yet registered
++ *
++ * flat is 0: the deadzone is already applied here. fuzz is 0 too: the input core's
++ * smoothing would leave a released axis up to fuzz / 2 short of 0, and the rest deadzone
++ * already absorbs the noise there.
++ */
++void joypad_cal_set_abs_params(struct joypad_cal *cal, struct input_dev *input)
++{
++	unsigned int axis;
++
++	for_each_set_bit(axis, &cal->axes, JOYPAD_CAL_NR_AXES) {
++		if (joypad_cal_is_trigger(axis))
++			input_set_abs_params(input, joypad_cal_codes[axis], 0,
++					     JOYPAD_CAL_TRIGGER_MAX, 0, 0);
++		else
++			input_set_abs_params(input, joypad_cal_codes[axis],
++					     -JOYPAD_CAL_STICK_MAX, JOYPAD_CAL_STICK_MAX, 0, 0);
++	}
++}
++EXPORT_SYMBOL_GPL(joypad_cal_set_abs_params);
++
++/**
++ * joypad_cal_set_default_center - move an axis' default to a measured rest point
++ * @cal: the device's calibration
++ * @axis: which axis
++ * @center: the measured raw rest value
++ *
++ * For drivers that sample the rest point at start-up. A stick's default range moves with it;
++ * a trigger's full-press point stays, only its rest moves. The current range follows unless
++ * userspace wrote this axis. An axis the device does not calibrate (digital triggers) is
++ * ignored.
++ */
++void joypad_cal_set_default_center(struct joypad_cal *cal, enum joypad_cal_axis axis, int center)
++{
++	struct joypad_cal_range *d;
++	unsigned long flags;
++	int delta;
++
++	if (WARN_ON_ONCE(axis >= JOYPAD_CAL_NR_AXES) || !(cal->axes & BIT(axis)))
++		return;
++
++	spin_lock_irqsave(&cal->lock, flags);
++	d = &cal->def[axis];
++	if (!joypad_cal_is_trigger(axis)) {
++		delta = center - d->center;
++		d->min += delta;
++		d->max += delta;
++	}
++	d->center = center;
++	if (!(cal->custom & BIT(axis)))
++		cal->cur[axis] = *d;
++	spin_unlock_irqrestore(&cal->lock, flags);
++}
++EXPORT_SYMBOL_GPL(joypad_cal_set_default_center);
++
++static void joypad_cal_devres_release(struct device *dev, void *res)
++{
++}
++
++static struct joypad_cal *joypad_cal_find(struct device *dev)
++{
++	return devres_find(dev, joypad_cal_devres_release, NULL, NULL);
++}
++
++static int joypad_cal_axis_of(struct device_attribute *attr)
++{
++	int axis;
++
++	for (axis = 0; axis < JOYPAD_CAL_NR_AXES; axis++)
++		if (!strcmp(attr->attr.name, joypad_cal_names[axis]))
++			return axis;
++	return -EINVAL;
++}
++
++static ssize_t axes_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct joypad_cal *cal = joypad_cal_find(dev);
++	unsigned int axis;
++	int len = 0;
++
++	if (!cal)
++		return -ENODEV;
++	for_each_set_bit(axis, &cal->axes, JOYPAD_CAL_NR_AXES)
++		len += sysfs_emit_at(buf, len, "%s%s", len ? " " : "", joypad_cal_names[axis]);
++	return len + sysfs_emit_at(buf, len, "\n");
++}
++static DEVICE_ATTR_RO(axes);
++
++static ssize_t raw_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct joypad_cal *cal = joypad_cal_find(dev);
++	int raw[JOYPAD_CAL_NR_AXES];
++	unsigned long flags;
++	unsigned int axis;
++	int len = 0;
++
++	if (!cal)
++		return -ENODEV;
++	spin_lock_irqsave(&cal->lock, flags);
++	memcpy(raw, cal->raw, sizeof(raw));
++	spin_unlock_irqrestore(&cal->lock, flags);
++
++	for_each_set_bit(axis, &cal->axes, JOYPAD_CAL_NR_AXES)
++		len += sysfs_emit_at(buf, len, "%s%d", len ? " " : "", raw[axis]);
++	return len + sysfs_emit_at(buf, len, "\n");
++}
++static DEVICE_ATTR_RO(raw);
++
++static ssize_t joypad_cal_axis_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct joypad_cal *cal = joypad_cal_find(dev);
++	int axis = joypad_cal_axis_of(attr);
++	struct joypad_cal_range r;
++	unsigned long flags;
++
++	if (!cal || axis < 0)
++		return -ENODEV;
++	spin_lock_irqsave(&cal->lock, flags);
++	r = cal->cur[axis];
++	spin_unlock_irqrestore(&cal->lock, flags);
++
++	if (joypad_cal_is_trigger(axis))
++		return sysfs_emit(buf, "%d %d %d\n", r.center, r.max, r.deadzone);
++	return sysfs_emit(buf, "%d %d %d %d\n", r.min, r.center, r.max, r.deadzone);
++}
++
++static ssize_t joypad_cal_axis_store(struct device *dev, struct device_attribute *attr,
++				     const char *buf, size_t count)
++{
++	struct joypad_cal *cal = joypad_cal_find(dev);
++	int axis = joypad_cal_axis_of(attr);
++	struct joypad_cal_range r = { 0 };
++	unsigned long flags;
++
++	if (!cal || axis < 0)
++		return -ENODEV;
++	if (joypad_cal_is_trigger(axis)) {
++		if (sscanf(buf, "%d %d %d", &r.center, &r.max, &r.deadzone) != 3)
++			return -EINVAL;
++	} else if (sscanf(buf, "%d %d %d %d", &r.min, &r.center, &r.max, &r.deadzone) != 4) {
++		return -EINVAL;
++	}
++	if (!joypad_cal_valid(axis, &r))
++		return -EINVAL;
++
++	spin_lock_irqsave(&cal->lock, flags);
++	cal->cur[axis] = r;
++	cal->custom |= BIT(axis);
++	spin_unlock_irqrestore(&cal->lock, flags);
++	return count;
++}
++
++#define JOYPAD_CAL_AXIS_ATTR(_name) \
++	struct device_attribute dev_attr_##_name = \
++		__ATTR(_name, 0644, joypad_cal_axis_show, joypad_cal_axis_store)
++
++static JOYPAD_CAL_AXIS_ATTR(left_x);
++static JOYPAD_CAL_AXIS_ATTR(left_y);
++static JOYPAD_CAL_AXIS_ATTR(right_x);
++static JOYPAD_CAL_AXIS_ATTR(right_y);
++static JOYPAD_CAL_AXIS_ATTR(left_trigger);
++static JOYPAD_CAL_AXIS_ATTR(right_trigger);
++
++static ssize_t reset_store(struct device *dev, struct device_attribute *attr,
++			   const char *buf, size_t count)
++{
++	struct joypad_cal *cal = joypad_cal_find(dev);
++	unsigned long flags;
++
++	if (!cal)
++		return -ENODEV;
++	spin_lock_irqsave(&cal->lock, flags);
++	memcpy(cal->cur, cal->def, sizeof(cal->cur));
++	cal->custom = 0;
++	spin_unlock_irqrestore(&cal->lock, flags);
++	return count;
++}
++static DEVICE_ATTR_WO(reset);
++
++static struct attribute *joypad_cal_attrs[] = {
++	&dev_attr_axes.attr,
++	&dev_attr_raw.attr,
++	&dev_attr_left_x.attr,
++	&dev_attr_left_y.attr,
++	&dev_attr_right_x.attr,
++	&dev_attr_right_y.attr,
++	&dev_attr_left_trigger.attr,
++	&dev_attr_right_trigger.attr,
++	&dev_attr_reset.attr,
++	NULL
++};
++
++static umode_t joypad_cal_is_visible(struct kobject *kobj, struct attribute *attr, int n)
++{
++	struct joypad_cal *cal = joypad_cal_find(kobj_to_dev(kobj));
++	int axis;
++
++	if (!cal)
++		return 0;
++	for (axis = 0; axis < JOYPAD_CAL_NR_AXES; axis++)
++		if (!strcmp(attr->name, joypad_cal_names[axis]))
++			return cal->axes & BIT(axis) ? attr->mode : 0;
++	return attr->mode;
++}
++
++static const struct attribute_group joypad_cal_group = {
++	.name = "calibration",
++	.attrs = joypad_cal_attrs,
++	.is_visible = joypad_cal_is_visible,
++};
++
++static void joypad_cal_read_default(struct joypad_cal *cal, enum joypad_cal_axis axis)
++{
++	struct joypad_cal_range r = { 0 };
++	u32 v[4];
++	int n = joypad_cal_is_trigger(axis) ? 3 : 4;
++
++	if (device_property_read_u32_array(cal->dev, joypad_cal_props[axis], v, n))
++		return;
++	if (n == 3) {
++		r.center = (s32)v[0];
++		r.max = (s32)v[1];
++		r.deadzone = (s32)v[2];
++	} else {
++		r.min = (s32)v[0];
++		r.center = (s32)v[1];
++		r.max = (s32)v[2];
++		r.deadzone = (s32)v[3];
++	}
++	if (!joypad_cal_valid(axis, &r)) {
++		dev_warn(cal->dev, "%s: invalid, keeping the driver default\n",
++			 joypad_cal_props[axis]);
++		return;
++	}
++	cal->def[axis] = r;
++}
++
++/**
++ * devm_joypad_cal_create - set up a device's calibration and its sysfs group
++ * @dev: the driver's device (the input device's parent)
++ * @axes: the axes it has, a mask of BIT(enum joypad_cal_axis)
++ * @defaults: per-axis compiled defaults, indexed by enum joypad_cal_axis; the device
++ *	      tree's joypad,axis-* properties override them
++ *
++ * Returns the calibration or an ERR_PTR. Everything is released with @dev's devres.
++ */
++struct joypad_cal *devm_joypad_cal_create(struct device *dev, unsigned long axes,
++					  const struct joypad_cal_range *defaults)
++{
++	struct joypad_cal *cal;
++	unsigned int axis;
++	int error;
++
++	if (WARN_ON(joypad_cal_find(dev)))
++		return ERR_PTR(-EEXIST);
++
++	cal = devres_alloc(joypad_cal_devres_release, sizeof(*cal), GFP_KERNEL);
++	if (!cal)
++		return ERR_PTR(-ENOMEM);
++	cal->dev = dev;
++	cal->axes = axes & GENMASK(JOYPAD_CAL_NR_AXES - 1, 0);
++	spin_lock_init(&cal->lock);
++
++	for_each_set_bit(axis, &cal->axes, JOYPAD_CAL_NR_AXES) {
++		if (WARN(!joypad_cal_valid(axis, &defaults[axis]),
++			 "%s: invalid default for %s\n", dev_name(dev), joypad_cal_names[axis])) {
++			devres_free(cal);
++			return ERR_PTR(-EINVAL);
++		}
++		cal->def[axis] = defaults[axis];
++		joypad_cal_read_default(cal, axis);
++		cal->cur[axis] = cal->def[axis];
++		cal->raw[axis] = cal->def[axis].center;
++	}
++	devres_add(dev, cal);
++
++	error = devm_device_add_group(dev, &joypad_cal_group);
++	if (error)
++		return ERR_PTR(error);
++	return cal;
++}
++EXPORT_SYMBOL_GPL(devm_joypad_cal_create);
++
++MODULE_DESCRIPTION("Shared stick and trigger calibration for handheld gamepads");
++MODULE_LICENSE("GPL");
+diff --git a/include/linux/input/joypad-cal.h b/include/linux/input/joypad-cal.h
+new file mode 100644
+index 000000000..cfcc139de
+--- /dev/null
++++ b/include/linux/input/joypad-cal.h
+@@ -0,0 +1,67 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Shared stick and trigger calibration for handheld gamepad drivers.
++ *
++ * A driver hands each raw sample to joypad_cal_report(), which maps it onto a fixed output
++ * range: sticks report -JOYPAD_CAL_STICK_MAX..JOYPAD_CAL_STICK_MAX, triggers report
++ * 0..JOYPAD_CAL_TRIGGER_MAX, on ABS_X/Y/RX/RY and ABS_Z/RZ. The absinfo is set once at probe
++ * and never changes, so a new calibration is invisible to clients that already opened the
++ * device. The calibration itself is per axis, in the driver's raw units, and lives in the
++ * driver's sysfs group "calibration" (see joypad-cal.c).
++ */
++#ifndef _INPUT_JOYPAD_CAL_H
++#define _INPUT_JOYPAD_CAL_H
++
++#include <linux/bits.h>
++
++struct device;
++struct input_dev;
++struct joypad_cal;
++
++enum joypad_cal_axis {
++	JOYPAD_CAL_LEFT_X,
++	JOYPAD_CAL_LEFT_Y,
++	JOYPAD_CAL_RIGHT_X,
++	JOYPAD_CAL_RIGHT_Y,
++	JOYPAD_CAL_LEFT_TRIGGER,
++	JOYPAD_CAL_RIGHT_TRIGGER,
++	JOYPAD_CAL_NR_AXES,
++};
++
++#define JOYPAD_CAL_LEFT_STICK	(BIT(JOYPAD_CAL_LEFT_X) | BIT(JOYPAD_CAL_LEFT_Y))
++#define JOYPAD_CAL_RIGHT_STICK	(BIT(JOYPAD_CAL_RIGHT_X) | BIT(JOYPAD_CAL_RIGHT_Y))
++#define JOYPAD_CAL_STICKS	(JOYPAD_CAL_LEFT_STICK | JOYPAD_CAL_RIGHT_STICK)
++#define JOYPAD_CAL_TRIGGERS	(BIT(JOYPAD_CAL_LEFT_TRIGGER) | BIT(JOYPAD_CAL_RIGHT_TRIGGER))
++
++#define JOYPAD_CAL_STICK_MAX	32767
++#define JOYPAD_CAL_TRIGGER_MAX	32767
++
++/*
++ * One axis, in the driver's raw units after its orientation fix (a stick reads lower to the
++ * left and up, higher to the right and down).
++ *
++ *   stick:   min < center < max; |raw - center| <= deadzone reports 0, and the travel past
++ *            the deadzone is scaled per side, so an asymmetric stick still reaches full scale
++ *            both ways.
++ *   trigger: center is the raw value at rest, max the raw value fully pressed (above or below
++ *            rest); min is unused. A press of up to deadzone past rest reports 0.
++ *
++ * Outside the calibrated range the output saturates.
++ */
++struct joypad_cal_range {
++	int min;
++	int center;
++	int max;
++	int deadzone;
++};
++
++struct joypad_cal *devm_joypad_cal_create(struct device *dev, unsigned long axes,
++					  const struct joypad_cal_range *defaults);
++void joypad_cal_set_abs_params(struct joypad_cal *cal, struct input_dev *input);
++int joypad_cal_map(struct joypad_cal *cal, enum joypad_cal_axis axis, int raw);
++void joypad_cal_report(struct joypad_cal *cal, struct input_dev *input,
++		       enum joypad_cal_axis axis, int raw);
++void joypad_cal_set_default_center(struct joypad_cal *cal, enum joypad_cal_axis axis,
++				   int center);
++
++#endif /* _INPUT_JOYPAD_CAL_H */

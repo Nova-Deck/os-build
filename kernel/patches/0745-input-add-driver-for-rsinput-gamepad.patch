@@ -3,33 +3,38 @@ From: Philippe Simons <simons.philippe@gmail.com>
 Date: Sat, 21 Feb 2026 19:06:28 +0100
 Subject: [PATCH] input: Add driver for RSInput Gamepad
 
+[novadeck: calibration through the shared joypad-cal helper (0742): a fixed output
+ range (sticks +-32767, triggers 0..32767 on ABS_Z/ABS_RZ) and a per-axis calibration in
+ sysfs (calibration/). The calibration module parameters and the axis-range and trigger-*-deadzone DT properties (now joypad,axis-*) are gone; the old defaults
+ are the compiled joypad-cal defaults, plus a 64-count deadzone and each axis' rest point
+ sampled from the 16th status frame (an Odin 3's triggers rest near 1813, not 0x610).]
 ---
- drivers/input/joystick/Kconfig   |   4 +
+ drivers/input/joystick/Kconfig   |   5 +
  drivers/input/joystick/Makefile  |   1 +
- drivers/input/joystick/rsinput.c | 563 +++++++++++++++++++++++++++++++
- 3 files changed, 568 insertions(+)
- create mode 100644 drivers/input/joystick/rsinput.c
+ drivers/input/joystick/rsinput.c | 497 +++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 503 insertions(+)
 
 diff --git a/drivers/input/joystick/Kconfig b/drivers/input/joystick/Kconfig
-index 132a44428dcd..2a77296e1b85 100644
+index 6ce839626..350a8151b 100644
 --- a/drivers/input/joystick/Kconfig
 +++ b/drivers/input/joystick/Kconfig
-@@ -387,6 +387,10 @@ config JOYSTICK_QWIIC
+@@ -390,6 +390,11 @@ config JOYSTICK_QWIIC
  	  To compile this driver as a module, choose M here: the
  	  module will be called qwiic-joystick.
  
 +config JOYSTICK_RSINPUT
 +	tristate "UART Based gamepad driver that found in AYN and Retroid Pocket products"
 +	depends on SERIAL_DEV_BUS
++	select JOYSTICK_PAD_CAL
 +
  config JOYSTICK_FSIA6B
  	tristate "FlySky FS-iA6B RC Receiver"
  	select SERIO
 diff --git a/drivers/input/joystick/Makefile b/drivers/input/joystick/Makefile
-index ccbed1bafbef..f848b82d99dc 100644
+index e127858e4..e326b5c65 100644
 --- a/drivers/input/joystick/Makefile
 +++ b/drivers/input/joystick/Makefile
-@@ -29,6 +29,7 @@ obj-$(CONFIG_JOYSTICK_RETROID)		+= retroid.o
+@@ -29,6 +29,7 @@ obj-$(CONFIG_JOYSTICK_N64)		+= n64joy.o
  obj-$(CONFIG_JOYSTICK_PSXPAD_SPI)	+= psxpad-spi.o
  obj-$(CONFIG_JOYSTICK_PXRC)		+= pxrc.o
  obj-$(CONFIG_JOYSTICK_QWIIC)		+= qwiic-joystick.o
@@ -39,10 +44,10 @@ index ccbed1bafbef..f848b82d99dc 100644
  obj-$(CONFIG_JOYSTICK_SIDEWINDER)	+= sidewinder.o
 diff --git a/drivers/input/joystick/rsinput.c b/drivers/input/joystick/rsinput.c
 new file mode 100644
-index 000000000000..913c499ad30a
+index 000000000..11987cb0d
 --- /dev/null
 +++ b/drivers/input/joystick/rsinput.c
-@@ -0,0 +1,592 @@
+@@ -0,0 +1,497 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * RSInput Gamepad Driver
@@ -55,6 +60,7 @@ index 000000000000..913c499ad30a
 +#include <linux/gpio/consumer.h>
 +#include <linux/init.h>
 +#include <linux/input.h>
++#include <linux/input/joypad-cal.h>
 +#include <linux/kernel.h>
 +#include <linux/module.h>
 +#include <linux/minmax.h>
@@ -64,75 +70,31 @@ index 000000000000..913c499ad30a
 +#include <linux/slab.h>
 +#include <uapi/linux/sched/types.h>
 +
-+static int update_params=0;
++/*
++ * Calibration defaults, in raw units: the MCU's signed stick words, negated so that left and up
++ * read low, and its trigger words, which fall from about 0x610 at rest towards 0 fully pressed,
++ * both with RSINPUT_DEADZONE of deadzone. Each rest point is sampled from status frame
++ * RSINPUT_SETTLE_FRAMES and used when it lies within RSINPUT_*_REST_MAX_OFFSET of the nominal
++ * one, else the nominal one stays (an axis held at power-on). An Odin 3's triggers rest near
++ * 1813 and 1771, not 0x610, which left the first 10-14% of a pull dead. A board overrides them
++ * with joypad,axis-* (joypad-cal.c); userspace calibrates in sysfs.
++ */
++#define RSINPUT_STICK_RANGE	0x580
++#define RSINPUT_TRIGGER_REST	0x610
++#define RSINPUT_DEADZONE	64
++#define RSINPUT_STICK_REST_MAX_OFFSET	300
++#define RSINPUT_TRIGGER_REST_MAX_OFFSET	400
++#define RSINPUT_SETTLE_FRAMES	16
 +
-+static int trigger_left_max=0x610;
-+static int trigger_left_deadzone=0x0;
-+static int trigger_left_antideadzone=0x0;
-+
-+static int trigger_right_max=0x610;
-+static int trigger_right_deadzone=0x0;
-+static int trigger_right_antideadzone=0x0;
-+
-+static int axis_leftx_min=-0x580;
-+static int axis_leftx_center=0x0;
-+static int axis_leftx_max=0x580;
-+static int axis_leftx_deadzone=0x0;
-+static int axis_leftx_antideadzone=0x0;
-+
-+static int axis_lefty_min=-0x580;
-+static int axis_lefty_center=0x0;
-+static int axis_lefty_max=0x580;
-+static int axis_lefty_deadzone=0x0;
-+static int axis_lefty_antideadzone=0x0;
-+
-+static int axis_rightx_min=-0x580;
-+static int axis_rightx_center=0x0;
-+static int axis_rightx_max=0x580;
-+static int axis_rightx_deadzone=0x0;
-+static int axis_rightx_antideadzone=0x0;
-+
-+static int axis_righty_min=-0x580;
-+static int axis_righty_center=0x0;
-+static int axis_righty_max=0x580;
-+static int axis_righty_deadzone=0x0;
-+static int axis_righty_antideadzone=0x0;
-+
-+module_param(update_params,int,0660);
-+
-+module_param(trigger_left_max,int,0660);
-+module_param(trigger_left_deadzone,int,0660);
-+module_param(trigger_left_antideadzone,int,0660);
-+
-+module_param(trigger_right_max,int,0660);
-+module_param(trigger_right_deadzone,int,0660);
-+module_param(trigger_right_antideadzone,int,0660);
-+
-+module_param(axis_leftx_min,int,0660);
-+module_param(axis_leftx_center,int,0660);
-+module_param(axis_leftx_max,int,0660);
-+module_param(axis_leftx_deadzone,int,0660);
-+module_param(axis_leftx_antideadzone,int,0660);
-+
-+module_param(axis_lefty_min,int,0660);
-+module_param(axis_lefty_center,int,0660);
-+module_param(axis_lefty_max,int,0660);
-+module_param(axis_lefty_deadzone,int,0660);
-+module_param(axis_lefty_antideadzone,int,0660);
-+
-+module_param(axis_rightx_min,int,0660);
-+module_param(axis_rightx_center,int,0660);
-+module_param(axis_rightx_max,int,0660);
-+module_param(axis_rightx_deadzone,int,0660);
-+module_param(axis_rightx_antideadzone,int,0660);
-+
-+module_param(axis_righty_min,int,0660);
-+module_param(axis_righty_center,int,0660);
-+module_param(axis_righty_max,int,0660);
-+module_param(axis_righty_deadzone,int,0660);
-+module_param(axis_righty_antideadzone,int,0660);
-+
-+#define INT_SIGN(X) ((X > 0) - (X < 0))
++static const struct joypad_cal_range rsinput_cal_defaults[JOYPAD_CAL_NR_AXES] = {
++	[JOYPAD_CAL_LEFT_X ... JOYPAD_CAL_RIGHT_Y] = {
++		.min = -RSINPUT_STICK_RANGE, .center = 0, .max = RSINPUT_STICK_RANGE,
++		.deadzone = RSINPUT_DEADZONE,
++	},
++	[JOYPAD_CAL_LEFT_TRIGGER ... JOYPAD_CAL_RIGHT_TRIGGER] = {
++		.center = RSINPUT_TRIGGER_REST, .max = 0, .deadzone = RSINPUT_DEADZONE,
++	},
++};
 +
 +#define FRAME_HEAD_1              0xA5
 +#define FRAME_HEAD_2              0xD3
@@ -171,6 +133,8 @@ index 000000000000..913c499ad30a
 +struct rsinput_driver {
 +    struct serdev_device *serdev;
 +    struct input_dev *input;
++    struct joypad_cal *cal;
++    unsigned int settle_frames;
 +    struct regulator *vdd;
 +    struct gpio_desc *boot_gpio;
 +    struct gpio_desc *enable_gpio;
@@ -295,34 +259,26 @@ index 000000000000..913c499ad30a
 +    }
 +}
 +
++/* Once per probe: move each calibrated axis' default rest point to where it sits once settled. */
++static void rsinput_autocenter(struct rsinput_driver *drv, const int *rest)
++{
++    unsigned int axis;
++
++    for (axis = 0; axis < JOYPAD_CAL_NR_AXES; axis++) {
++        int max_offset = axis >= JOYPAD_CAL_LEFT_TRIGGER ? RSINPUT_TRIGGER_REST_MAX_OFFSET :
++                                                           RSINPUT_STICK_REST_MAX_OFFSET;
++
++        if (abs(rest[axis] - rsinput_cal_defaults[axis].center) <= max_offset)
++            joypad_cal_set_default_center(drv->cal, axis, rest[axis]);
++    }
++}
++
 +static void handle_cmd_status(struct rsinput_driver *drv, const uint8_t *data, size_t payload_length) {
 +    if (payload_length >= 6) {
 +    static unsigned long prev_states;
 +    unsigned long keys = data[FRAME_POS_DATA_1] | (data[FRAME_POS_DATA_2] << 8);
 +    unsigned long current_states = keys, changes;
 +    int i;
-+
-+    if (update_params) {
-+        input_set_abs_params(drv->input, ABS_X,
-+            INT_SIGN(axis_leftx_min) * ( abs(axis_leftx_min) - axis_leftx_antideadzone ),
-+            INT_SIGN(axis_leftx_max) * ( abs(axis_leftx_max) - axis_leftx_antideadzone ),
-+            0, 0);
-+        input_set_abs_params(drv->input, ABS_Y,
-+            INT_SIGN(axis_lefty_min) * ( abs(axis_lefty_min) - axis_lefty_antideadzone ),
-+            INT_SIGN(axis_lefty_max) * ( abs(axis_lefty_max) - axis_lefty_antideadzone ),
-+             0, 0);
-+        input_set_abs_params(drv->input, ABS_RX,
-+            INT_SIGN(axis_rightx_min) * ( abs(axis_rightx_min) - axis_rightx_antideadzone ),
-+            INT_SIGN(axis_rightx_max) * ( abs(axis_rightx_max) - axis_rightx_antideadzone ),
-+            0, 0);
-+        input_set_abs_params(drv->input, ABS_RY,
-+            INT_SIGN(axis_righty_min) * ( abs(axis_righty_min) - axis_righty_antideadzone ),
-+            INT_SIGN(axis_righty_max) * ( abs(axis_righty_max) - axis_righty_antideadzone ),
-+             0, 0);
-+        input_set_abs_params(drv->input, ABS_Z, 0, trigger_left_max - trigger_left_antideadzone, 0, 30);
-+        input_set_abs_params(drv->input, ABS_RZ, 0, trigger_right_max - trigger_right_antideadzone, 0, 30);
-+        update_params = 0;
-+    }
 +
 +    bitmap_xor(&changes, &current_states, &prev_states, ARRAY_SIZE(keymap));
 +
@@ -331,35 +287,32 @@ index 000000000000..913c499ad30a
 +    }
 +
 +    int16_t raw_trig_l = (data[FRAME_POS_DATA_3] | (data[FRAME_POS_DATA_4] << 8));
-+    int16_t z = trigger_left_max - raw_trig_l;
-+    z = ( z < trigger_left_deadzone ) ? 0 : z - trigger_left_antideadzone;
-+
 +    int16_t raw_trig_r = (data[FRAME_POS_DATA_5] | (data[FRAME_POS_DATA_6] << 8));
-+    int16_t rz = trigger_right_max - raw_trig_r;
-+    rz = ( rz < trigger_right_deadzone ) ? 0 : rz - trigger_right_antideadzone;
-+
 +    int16_t raw_x = -(int16_t)(data[FRAME_POS_DATA_7] | (data[FRAME_POS_DATA_8] << 8));
-+    int16_t x = raw_x + axis_leftx_center;
-+    x = ( abs(x) < axis_leftx_deadzone ) ? 0 : INT_SIGN(x) * ( abs(x) - axis_leftx_antideadzone );
-+
 +    int16_t raw_y = -(int16_t)(data[FRAME_POS_DATA_9] | (data[FRAME_POS_DATA_10] << 8));
-+    int16_t y = raw_y + axis_lefty_center;
-+    y = ( abs(y) < axis_lefty_deadzone ) ? 0 : INT_SIGN(y) * ( abs(y) - axis_lefty_antideadzone );
-+
 +    int16_t raw_rx = -(int16_t)(data[FRAME_POS_DATA_11] | (data[FRAME_POS_DATA_12] << 8));
-+    int16_t rx = raw_rx + axis_rightx_center;
-+    rx = ( abs(rx) < axis_rightx_deadzone ) ? 0 : INT_SIGN(rx) * ( abs(rx) - axis_rightx_antideadzone );
-+
 +    int16_t raw_ry = -(int16_t)(data[FRAME_POS_DATA_13] | (data[FRAME_POS_DATA_14] << 8));
-+    int16_t ry = raw_ry + axis_righty_center;
-+    ry = ( abs(ry) < axis_righty_deadzone ) ? 0 : INT_SIGN(ry) * ( abs(ry) - axis_righty_antideadzone );
 +
-+    input_report_abs(drv->input, ABS_Z, z);
-+    input_report_abs(drv->input, ABS_RZ, rz);
-+    input_report_abs(drv->input, ABS_X, drv->invert_x ? x * (-1) : x);
-+    input_report_abs(drv->input, ABS_Y, drv->invert_y ? y * (-1) : y);
-+    input_report_abs(drv->input, ABS_RX, drv->invert_rx ? rx * (-1) : rx);
-+    input_report_abs(drv->input, ABS_RY, drv->invert_ry ? ry * (-1) : ry);
++    joypad_cal_report(drv->cal, drv->input, JOYPAD_CAL_LEFT_TRIGGER, raw_trig_l);
++    joypad_cal_report(drv->cal, drv->input, JOYPAD_CAL_RIGHT_TRIGGER, raw_trig_r);
++    joypad_cal_report(drv->cal, drv->input, JOYPAD_CAL_LEFT_X, drv->invert_x ? -raw_x : raw_x);
++    joypad_cal_report(drv->cal, drv->input, JOYPAD_CAL_LEFT_Y, drv->invert_y ? -raw_y : raw_y);
++    joypad_cal_report(drv->cal, drv->input, JOYPAD_CAL_RIGHT_X, drv->invert_rx ? -raw_rx : raw_rx);
++    joypad_cal_report(drv->cal, drv->input, JOYPAD_CAL_RIGHT_Y, drv->invert_ry ? -raw_ry : raw_ry);
++
++    if (drv->settle_frames < RSINPUT_SETTLE_FRAMES &&
++        ++drv->settle_frames == RSINPUT_SETTLE_FRAMES) {
++        const int rest[JOYPAD_CAL_NR_AXES] = {
++            [JOYPAD_CAL_LEFT_X] = drv->invert_x ? -raw_x : raw_x,
++            [JOYPAD_CAL_LEFT_Y] = drv->invert_y ? -raw_y : raw_y,
++            [JOYPAD_CAL_RIGHT_X] = drv->invert_rx ? -raw_rx : raw_rx,
++            [JOYPAD_CAL_RIGHT_Y] = drv->invert_ry ? -raw_ry : raw_ry,
++            [JOYPAD_CAL_LEFT_TRIGGER] = raw_trig_l,
++            [JOYPAD_CAL_RIGHT_TRIGGER] = raw_trig_r,
++        };
++
++        rsinput_autocenter(drv, rest);
++    }
 +
 +    input_sync(drv->input);
 +    prev_states = keys;
@@ -464,35 +417,10 @@ index 000000000000..913c499ad30a
 +    drv->invert_rx = device_property_present(&serdev->dev, "invert-rx");
 +    drv->invert_ry = device_property_present(&serdev->dev, "invert-ry");
 +
-+    {
-+        u32 range;
-+        if (!device_property_read_u32(&serdev->dev, "axis-range", &range)) {
-+            axis_leftx_min  = -range;
-+            axis_leftx_max  =  range;
-+            axis_lefty_min  = -range;
-+            axis_lefty_max  =  range;
-+            axis_rightx_min = -range;
-+            axis_rightx_max =  range;
-+            axis_righty_min = -range;
-+            axis_righty_max =  range;
-+
-+            dev_info(&serdev->dev, "DT axis-range override applied: ±%u\n", range);
-+        }
-+    }
-+
-+    {
-+        u32 deadzone;
-+
-+        if (!device_property_read_u32(&serdev->dev, "trigger-left-deadzone", &deadzone)) {
-+            trigger_left_deadzone = deadzone;
-+            dev_info(&serdev->dev, "DT trigger-left-deadzone override applied: %u\n", deadzone);
-+        }
-+
-+        if (!device_property_read_u32(&serdev->dev, "trigger-right-deadzone", &deadzone)) {
-+            trigger_right_deadzone = deadzone;
-+            dev_info(&serdev->dev, "DT trigger-right-deadzone override applied: %u\n", deadzone);
-+        }
-+    }
++    drv->cal = devm_joypad_cal_create(&serdev->dev, JOYPAD_CAL_STICKS | JOYPAD_CAL_TRIGGERS,
++                                      rsinput_cal_defaults);
++    if (IS_ERR(drv->cal))
++        return dev_err_probe(&serdev->dev, PTR_ERR(drv->cal), "Unable to set up calibration\n");
 +
 +    drv->vdd = devm_regulator_get(&serdev->dev, "vdd");
 +    if (IS_ERR(drv->vdd)) {
@@ -567,25 +495,7 @@ index 000000000000..913c499ad30a
 +        input_set_capability(drv->input, EV_KEY, keymap[i]);
 +
 +    __set_bit(EV_ABS, drv->input->evbit);
-+    input_set_abs_params(drv->input, ABS_X,
-+        INT_SIGN(axis_leftx_min) * ( abs(axis_leftx_min) - axis_leftx_antideadzone ),
-+        INT_SIGN(axis_leftx_max) * ( abs(axis_leftx_max) - axis_leftx_antideadzone ),
-+        0, 0);
-+    input_set_abs_params(drv->input, ABS_Y,
-+        INT_SIGN(axis_lefty_min) * ( abs(axis_lefty_min) - axis_lefty_antideadzone ),
-+        INT_SIGN(axis_lefty_max) * ( abs(axis_lefty_max) - axis_lefty_antideadzone ),
-+        0, 0);
-+    input_set_abs_params(drv->input, ABS_RX,
-+        INT_SIGN(axis_rightx_min) * ( abs(axis_rightx_min) - axis_rightx_antideadzone ),
-+        INT_SIGN(axis_rightx_max) * ( abs(axis_rightx_max) - axis_rightx_antideadzone ),
-+        0, 0);
-+    input_set_abs_params(drv->input, ABS_RY,
-+        INT_SIGN(axis_righty_min) * ( abs(axis_righty_min) - axis_righty_antideadzone ),
-+        INT_SIGN(axis_righty_max) * ( abs(axis_righty_max) - axis_righty_antideadzone ),
-+        0, 0);
-+
-+    input_set_abs_params(drv->input, ABS_Z, 0, trigger_left_max - trigger_left_antideadzone, 0, 30);
-+    input_set_abs_params(drv->input, ABS_RZ, 0, trigger_right_max - trigger_right_antideadzone, 0, 30);
++    joypad_cal_set_abs_params(drv->cal, drv->input);
 +
 +    error = input_register_device(drv->input);
 +    if (error)
@@ -635,7 +545,3 @@ index 000000000000..913c499ad30a
 +
 +MODULE_LICENSE("GPL");
 +MODULE_DESCRIPTION("RSInput Gamepad Driver");
-+MODULE_AUTHOR("Teguh Sobirin <teguh@sobir.in>");
--- 
-2.52.0
-

@@ -17,24 +17,28 @@ Set the client ops before opening the port (they were set only after
 the input device was registered, and serdev dereferences them for any
 byte received before), check input_ff_create_memless(), and unregister
 the rumble_enable platform device on probe failure and unbind.
+[novadeck: regenerated on 0750's joypad-cal calibration.]
 ---
+ drivers/input/joystick/retroid.c | 133 +++++++++++++++++++++++++++++----------
+ 1 file changed, 101 insertions(+), 32 deletions(-)
+
 diff --git a/drivers/input/joystick/retroid.c b/drivers/input/joystick/retroid.c
-index 375e7d421..148655ec5 100644
+index 591670b87..625d20e1b 100644
 --- a/drivers/input/joystick/retroid.c
 +++ b/drivers/input/joystick/retroid.c
-@@ -25,6 +25,9 @@
+@@ -26,6 +26,9 @@
  
  #define DRIVER_NAME "retroid-pocket-gamepad"
  #define MAX_DATA_LEN 64
 +/* header (4), frame number, command, length (2), data, checksum */
 +#define FRAME_MIN_LEN 9
 +#define RX_BUF_LEN 512
- #define INT_SIGN(X) ((X > 0) - (X < 0))
  
  #define gamepad_serdev_write_seq(serdev, seq...)                      \
-@@ -62,8 +65,12 @@ struct gamepad_device {
- 	struct gpio_desc *reset_gpio;
- 	struct input_dev *dev_input;
+ 	do {                                                              \
+@@ -64,8 +67,12 @@ struct gamepad_device {
+ 	struct joypad_cal *cal;
+ 	unsigned int settle_frames;
  	struct platform_device *platform_dev;
 +	u8 rx_buf[RX_BUF_LEN];
 +	size_t rx_len;
@@ -45,7 +49,7 @@ index 375e7d421..148655ec5 100644
  static bool rumble_enable = true;
  module_param(rumble_enable, bool, 0660);
  
-@@ -296,37 +303,83 @@ static void gamepad_data_handler(struct serdev_device *serdev,
+@@ -195,37 +202,83 @@ static void gamepad_data_handler(struct serdev_device *serdev,
  	}
  }
  
@@ -149,7 +153,7 @@ index 375e7d421..148655ec5 100644
  
  	return count;
  }
-@@ -368,6 +421,14 @@ static ssize_t rumble_enable_store(struct device *dev, struct device_attribute *
+@@ -267,6 +320,14 @@ static ssize_t rumble_enable_store(struct device *dev, struct device_attribute *
  
  static DEVICE_ATTR_RW(rumble_enable);
  
@@ -164,9 +168,9 @@ index 375e7d421..148655ec5 100644
  static int gamepad_mcu_uart_probe(struct serdev_device *serdev)
  {
  	struct device *dev = &serdev->dev;
-@@ -419,19 +480,8 @@ static int gamepad_mcu_uart_probe(struct serdev_device *serdev)
- 
- 	msleep(100);
+@@ -324,19 +385,8 @@ static int gamepad_mcu_uart_probe(struct serdev_device *serdev)
+ 		return dev_err_probe(dev, PTR_ERR(gamepad_dev->cal),
+ 				     "Unable to set up calibration\n");
  
 -	ret = devm_serdev_device_open(dev, serdev);
 -	if (ret)
@@ -184,8 +188,8 @@ index 375e7d421..148655ec5 100644
  	gamepad_dev->dev_input = devm_input_allocate_device(dev);
  	if (!gamepad_dev->dev_input)
  		return dev_err_probe(dev, -ENOMEM, "Not enough memory for input device\n");
-@@ -489,7 +539,9 @@ static int gamepad_mcu_uart_probe(struct serdev_device *serdev)
- 		input_set_abs_params(gamepad_dev->dev_input, ABS_HAT2Y, 0, trigger_right_max - trigger_right_antideadzone, 0, 30);
+@@ -367,7 +417,9 @@ static int gamepad_mcu_uart_probe(struct serdev_device *serdev)
+ 	joypad_cal_set_abs_params(gamepad_dev->cal, gamepad_dev->dev_input);
  
  		input_set_capability(gamepad_dev->dev_input, EV_FF, FF_RUMBLE);
 -		input_ff_create_memless(gamepad_dev->dev_input, NULL, retroid_rumble_play);
@@ -195,7 +199,7 @@ index 375e7d421..148655ec5 100644
  
  	ret = input_register_device(gamepad_dev->dev_input);
  	if (ret)
-@@ -503,10 +555,27 @@ static int gamepad_mcu_uart_probe(struct serdev_device *serdev)
+@@ -381,10 +433,27 @@ static int gamepad_mcu_uart_probe(struct serdev_device *serdev)
  		ret = device_create_file(&gamepad_dev->platform_dev->dev, &dev_attr_rumble_enable);
  		if (ret)
  			dev_warn(dev, "Failed to create rumble_enable sysfs on platform device: %d\n", ret);

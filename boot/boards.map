@@ -37,7 +37,7 @@ ayaneo-pocket-s2k	AYANEO Pocket S 2K	qcs8550-ayaneo-pockets2k	allow_mismatched_3
 ayn-odin-2	AYN Odin 2	qcs8550-ayn-odin2	allow_mismatched_32bit_el0 fw_devlink.strict=1 pcie_ports=compat irqaffinity=0-2
 ayn-odin-2-mini	AYN Odin 2 Mini	qcs8550-ayn-odin2mini	allow_mismatched_32bit_el0 fw_devlink.strict=1 pcie_ports=compat irqaffinity=0-2
 ayn-odin-2-portal	AYN Odin 2 Portal	qcs8550-ayn-odin2portal	allow_mismatched_32bit_el0 fw_devlink.strict=1 pcie_ports=compat irqaffinity=0-2
-ayn-odin-3	AYN Odin 3	cq8725s-ayn-odin3	irqaffinity=0-1 rsinput.axis_leftx_min=-1024 rsinput.axis_leftx_max=1024 rsinput.axis_leftx_deadzone=70 rsinput.axis_lefty_min=-1024 rsinput.axis_lefty_max=1024 rsinput.axis_lefty_deadzone=70 rsinput.axis_rightx_min=-1024 rsinput.axis_rightx_max=1024 rsinput.axis_rightx_deadzone=70 rsinput.axis_righty_min=-1024 rsinput.axis_righty_max=1024 rsinput.axis_righty_deadzone=70
+ayn-odin-3	AYN Odin 3	cq8725s-ayn-odin3	irqaffinity=0-1
 ayn-thor	AYN Thor	qcs8550-ayn-thor	allow_mismatched_32bit_el0 fw_devlink.strict=1 pcie_ports=compat irqaffinity=0-2
 ayn-thor-lite	AYN Thor Lite	sm8250-ayn-thorlite
 konkr-pocket-fit	KONKR Pocket FIT	sm8650-konkr-pf	irqaffinity=0-1 usbcore.interrupt_interval_override=045e:028e:2

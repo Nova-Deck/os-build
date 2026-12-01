@@ -234,19 +234,25 @@ for k in r8 smali baksmali; do
     [[ "$(pin_field "$FW_PIN" "${k}_url")" == https://* && "$(pin_field "$FW_PIN" "${k}_sha256")" =~ ^[0-9a-f]{64}$ ]] \
         && ok "framework.pin pins $k by url + sha256" || bad "framework.pin: $k is not pinned by url + sha256"
 done
-# The runtime builds only for a guest of the SDK the tools target, read from what build.sh writes.
-grep -qF '"$(guest_sdk)" == "$(cat "${FW_TOOLS}/api"' "$RUNTIME" && grep -qF '>"$OUT/api"' "$FW_BUILD" \
-    && ok "the runtime builds the fix only for the SDK the staged tools target" \
-    || bad "the runtime's SDK gate and build.sh's api file disagree"
+# The runtime builds only for a guest SDK restore-services.py has a service list for, and the
+# tools' dex is built (min-api, build.sh's api) to run on every one of them.
+grep -qF '" $(framework_sdks) " == *" $(guest_sdk) "*' "$RUNTIME" \
+    && grep -qF 'restore-services.py" --sdks' "$RUNTIME" && grep -qF '>"$OUT/api"' "$FW_BUILD" \
+    && ok "the runtime builds the fix only for an SDK restore-services.py covers" \
+    || bad "the runtime's SDK gate does not ask restore-services.py --sdks"
 # The runtime's completeness check counts compile-odex.sh's outputs, plus services.jar itself.
 outs="$(grep -oE -- '--(oat-file|output-vdex|app-image-file)=' "$COMPILE" | wc -l)"
 want="$(grep -oE '\[\[ "\$n" -eq [0-9]+ \]\]' "$RUNTIME" | grep -oE '[0-9]+')"
 [[ -n $want && $want -eq $((outs + 1)) ]] \
     && ok "the runtime expects compile-odex.sh's $outs outputs + services.jar ($want files)" \
     || bad "the runtime expects ${want:-?} files, compile-odex.sh writes $outs + services.jar"
-[[ "$(pin_field "$FW_PIN" api)" == "$sdk" ]] \
-    && ok "the restore targets the same SDK as the Play payload" \
-    || bad "framework.pin api and payload.pin sdk disagree"
+fw_sdks="$(python3 "$RESTORE" --sdks)"; min_api="$(pin_field "$FW_PIN" api)"; missing=""
+for v in $(pin_field "$GAPPS_PIN" sdk) $(pin_field "$ROOT/packages/android-gapps/payload-sdk34.pin" sdk); do
+    [[ " $fw_sdks " == *" $v "* && "$min_api" -le "$v" ]] || missing+=" $v"
+done
+[[ -z $missing ]] \
+    && ok "every Play payload's SDK has a service list and runs the tools (min-api $min_api; $fw_sdks)" \
+    || bad "Play payload SDK(s) without a framework fix:$missing"
 
 # ART_ENV must EXPORT every variable dalvikvm64 needs: a bare newline inside it once ended the
 # export after ANDROID_ART_ROOT, and ART died with no boot class path (seen on a device).
@@ -352,6 +358,8 @@ grep -qF 'echo "$sdk" >"${SYS}/data-sdk"' "$RUNTIME" \
 cat >"$TMP/SystemServer.smali" <<'SMALI'
 .method private startOtherServices()V
     const-string v0, "AppServiceManager"
+
+    iget-object v0, v2, Lcom/android/server/SystemServer;->mSystemServiceManager:Lcom/android/server/SystemServiceManager;
 .end method
 SMALI
 python3 "$RESTORE" "$TMP/SystemServer.smali" && cp "$TMP/SystemServer.smali" "$TMP/once.smali" \
@@ -372,6 +380,41 @@ auth="$(grep -n 'biometrics/AuthService;$' "$TMP/once.smali" | head -n1 | cut -d
 [[ -n $bio && -n $auth && $bio -lt $auth ]] \
     && ok "BiometricService starts before AuthService" \
     || bad "AuthService starts before BiometricService -- it binds to it and fails"
+
+# Android 14 (Lepton 14): its own list, `this` read from the anchor's next mSystemServiceManager load
+# (v14 there), and nothing Android 14 already starts (BiometricService) or no longer has.
+cat >"$TMP/ss34.smali" <<'SMALI'
+.method public final startOtherServices(Lcom/android/server/utils/TimingsTraceAndSlog;)V
+    const-string v0, "AppServiceManager"
+
+    invoke-virtual {v13, v0}, Lcom/android/server/utils/TimingsTraceAndSlog;->traceBegin(Ljava/lang/String;)V
+
+    iget-object v0, v14, Lcom/android/server/SystemServer;->mSystemServiceManager:Lcom/android/server/SystemServiceManager;
+.end method
+SMALI
+python3 "$RESTORE" "$TMP/ss34.smali" 34
+want=""; for svc in AuthService CrossProfileAppsService LocaleManagerService PeopleService; do
+    grep -q "const-class v1, L.*/$svc;" "$TMP/ss34.smali" || want+=" $svc"
+done
+unwanted=""; for svc in BiometricService ClipboardService RestrictionsManagerService NsdService HardwarePropertiesManagerService; do
+    grep -q "$svc" "$TMP/ss34.smali" && unwanted+=" $svc"
+done
+[[ -z $want && -z $unwanted ]] && ok "SDK 34 restores Auth, CrossProfileApps, LocaleManager and People only" \
+    || bad "SDK 34: missing:${want:- none}; unwanted:${unwanted:- none}"
+[[ "$(grep -c 'iget-object v0, v14, Lcom/android/server/SystemServer;->mSystemServiceManager' "$TMP/ss34.smali")" -eq 5 ]] \
+    && ! grep -q 'iget-object v0, v2,' "$TMP/ss34.smali" \
+    && ok "SDK 34 reads SystemServer through its own register (v14), not Android 11's v2" \
+    || bad "SDK 34 used the wrong register for this"
+if python3 "$RESTORE" "$TMP/ss34.smali" 99 2>/dev/null; then bad "an SDK without a list was accepted"
+else ok "an SDK with no service list is refused"; fi
+# compile-odex.sh is Android 11's (ethernet-service.jar, the dalvik-cache apex jars); any other
+# guest gets the patched jar alone, before it runs.
+steps="$(awk '/^framework_steps\(\) \{/,/^\}/' "$RUNTIME")"
+jar_only="$(awk '/if \[\[ "\$api" != 30 \]\]; then/,/return 0/' <<<"$steps")"
+[[ -n $jar_only && $jar_only == *'install -Dm0644 "$work/services.jar" "$out/system/framework/services.jar"'* ]] \
+    && [[ "$(grep -n 'api" != 30' <<<"$steps" | cut -d: -f1)" -lt "$(grep -n 'compile-odex.sh' <<<"$steps" | head -1 | cut -d: -f1)" ]] \
+    && ok "a non-SDK-30 guest gets the patched services.jar alone, before compile-odex.sh" \
+    || bad "the framework steps run Android 11's compile-odex.sh for every SDK"
 
 # repack-jar.py keeps every entry STORED and 4-byte aligned (ART mmaps dex in place).
 python3 - "$TMP" <<'PY'

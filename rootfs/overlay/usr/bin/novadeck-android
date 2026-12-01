@@ -343,22 +343,26 @@ adopt_unkeyed_state() {
   done
 }
 
-# Whether this start should build the fix: the tools target this guest's SDK, and there is neither
-# a fix nor a failed attempt for its image.
+# The guest SDKs restore-services.py has a service list for.
+framework_sdks() { python3 "${FW_TOOLS}/restore-services.py" --sdks 2>/dev/null || true; }
+
+# Whether this start should build the fix: restore-services.py knows this guest's SDK, and there is
+# neither a fix nor a failed attempt for its image.
 framework_wanted() {
   local key
   key="$(image_key)"
-  [[ -n "$key" && "$(guest_sdk)" == "$(cat "${FW_TOOLS}/api" 2>/dev/null)" ]] || return 1
+  [[ -n "$key" && " $(framework_sdks) " == *" $(guest_sdk) "* ]] || return 1
   [[ ! -d "${FW_DIR}/lepton-${key}" && ! -f "${FW_DIR}/lepton-${key}.failed" ]]
 }
 
 # ART run from podman exec has none of init's environment: no PATH to the ART apex, no boot class
-# path. -Xmx512m because a 1g heap asks for a 2 GB region below 4 GB, which the guest cannot find.
+# path -- which Android 11 keeps in /init.environ.rc and Android 12+ derives at boot into
+# /data/system/environ/classpath. -Xmx512m because a 1g heap asks for a 2 GB region below 4 GB, which the guest cannot find.
 # One export per statement: a bare newline would end the export, leaving the rest unexported.
 ART_ENV='export ANDROID_ROOT=/system ANDROID_DATA=/data ANDROID_ART_ROOT=/apex/com.android.art;
   export ANDROID_I18N_ROOT=/apex/com.android.i18n ANDROID_TZDATA_ROOT=/apex/com.android.tzdata;
   export PATH=/apex/com.android.art/bin:/system/bin;
-  export BOOTCLASSPATH="$(grep -w BOOTCLASSPATH /init.environ.rc | awk "{print \$3}")"; '
+  export BOOTCLASSPATH="$(cat /init.environ.rc /data/system/environ/classpath 2>/dev/null | awk "\$1 == \"export\" && \$2 == \"BOOTCLASSPATH\" {print \$3; exit}")"; '
 FW_GUEST=/data/local/tmp/novadeck-fw
 
 # Guest shell with ART's environment, stderr kept (the build log wants it); files in and out.
@@ -371,7 +375,7 @@ gget() { podman exec "$CTR" /system/bin/sh -c "cat '$1'" >"$2"; }
 # would carry on past the first failure.
 framework_steps() {
   local work="$1" api orig out="$2" g="$FW_GUEST"
-  api="$(cat "${FW_TOOLS}/api")"
+  api="$(guest_sdk)"
   orig="${LEPTON_DIR}/images/rootfs/system/framework/services.jar"
   gsh "rm -rf $g /data/local/tmp/out; mkdir -p $g/jar"
   gput "${FW_TOOLS}/baksmali.dex.jar" "$g/baksmali.dex.jar"
@@ -382,13 +386,22 @@ framework_steps() {
        dalvikvm64 -Xmx512m -cp $g/baksmali.dex.jar org.jf.baksmali.Main d -a $api jar/classes.dex -o classes"
   echo "== restore-services.py"
   gget "$g/classes/com/android/server/SystemServer.smali" "$work/SystemServer.smali"
-  python3 "${FW_TOOLS}/restore-services.py" "$work/SystemServer.smali"
+  python3 "${FW_TOOLS}/restore-services.py" "$work/SystemServer.smali" "$api"
   grep -q '# novadeck: restored services' "$work/SystemServer.smali"
   gput "$work/SystemServer.smali" "$g/classes/com/android/server/SystemServer.smali"
   echo "== smali (guest ART)"
   gsh "cd $g && dalvikvm64 -Xmx512m -cp $g/smali.dex.jar org.jf.smali.Main a -a $api classes -o classes.new.dex"
   gget "$g/classes.new.dex" "$work/classes.new.dex"
   python3 "${FW_TOOLS}/repack-jar.py" "$orig" "$work/services.jar" "classes.dex=$work/classes.new.dex"
+  local n
+  if [[ "$api" != 30 ]]; then
+    # Android 14: the jar alone. Its prebuilt odex (and every system_server apex jar's, whose
+    # class-loader context carries services.jar's checksum) no longer matches and runs from dex --
+    # as the whole prebuilt set already does on a kernel without userfaultfd, where ART falls back
+    # to a read-barrier collector and rejects images built for the other one.
+    install -Dm0644 "$work/services.jar" "$out/system/framework/services.jar"
+    return 0
+  fi
   echo "== compile-odex (guest dex2oat)"
   gput "$work/services.jar" /data/local/tmp/services.jar
   gput "${FW_TOOLS}/compile-odex.sh" /data/local/tmp/compile-odex.sh
@@ -398,7 +411,6 @@ framework_steps() {
   cp "$work/services.jar" "$out/system/framework/services.jar"
   # services.jar + services.{odex,vdex,art} + ethernet-service.{odex,vdex} + the two apex jars'
   # dex/vdex in dalvik-cache: compile-odex.sh's whole output.
-  local n
   n="$(find "$out" -type f | wc -l)"
   [[ "$n" -eq 10 ]] || { echo "expected 10 files, got $n"; find "$out" -type f; exit 1; }
 }
@@ -449,7 +461,7 @@ overlay_dirs() {
     say "building the framework fix for Lepton image ${key} failed before (${FW_DIR}/lepton-${key}.failed;" \
         "delete it to retry); apps that need the services Lepton strips (keyboard, clipboard, auth) may crash"
   else
-    say "the framework fix targets Android SDK $(cat "${FW_TOOLS}/api" 2>/dev/null || echo '(none)'), and Lepton's image" \
+    say "the framework fix covers Android SDK $(framework_sdks | sed 's/ /, /g; s/^$/(none)/'), and Lepton's image" \
         "${ver:-(unknown)} is SDK ${sdk:-(unknown)}; apps that need the services Lepton strips may crash"
   fi
   # The density for every guest; the certified identity for an SDK-30 one only (props_overlay).

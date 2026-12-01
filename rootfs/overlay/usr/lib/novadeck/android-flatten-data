@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""android-flatten-data LOWER UPPER -- copy an overlay's lower dir into its upper dir, offline.
+
+novadeck-android runs this before a shared Android container first boots on a newer Lepton. Lepton
+mounts /data as an overlay whose lower dir is the TOOL's own bake (<tool>/sysbake) and whose upper
+dir is the container's data. Switching tools swaps the lower dir: every file the container never
+modified is the new Android's afterwards, not the old one's -- Lepton 14's users/userlist.xml (at 14's
+version) hid Lepton 11's, so Android 14 never ran its user upgrade and Play services crash-looped.
+With the old bake copied in first, the new Android boots over the whole old /data and upgrades it.
+
+What the container already has wins: an existing entry is never overwritten, a whiteout (a 0:0 char
+device) keeps its lower file deleted, and nothing goes under an opaque directory
+(user.overlay.opaque, podman's userxattr overlay). Modes and xattrs come with what is copied; the
+container's own read-only directories (Android 14 leaves /data/media at 0550) are opened for the
+copy and get their mode back. Idempotent.
+"""
+import os
+import shutil
+import stat
+import sys
+
+
+def opaque(path):
+    try:
+        return os.getxattr(path, "user.overlay.opaque", follow_symlinks=False) == b"y"
+    except OSError:
+        return False
+
+
+def flatten(lower, upper):
+    reopen = []  # (path, mode) of the container's directories opened for writing
+    created = []  # (lower dir, upper dir) made here: their mode and xattrs land last
+
+    def writable(path):
+        mode = stat.S_IMODE(os.lstat(path).st_mode)
+        if not mode & stat.S_IWUSR:
+            os.chmod(path, mode | stat.S_IWUSR | stat.S_IXUSR)
+            reopen.append((path, mode))
+
+    for root, dirs, files in os.walk(lower):
+        rel = os.path.relpath(root, lower)
+        udir = upper if rel == "." else os.path.join(upper, rel)
+        if os.path.islink(udir) or not os.path.isdir(udir) or opaque(udir):
+            dirs[:] = []  # the container replaced, deleted or hid this directory
+            continue
+        todo = []
+        for name in dirs + files:
+            src, dst = os.path.join(root, name), os.path.join(udir, name)
+            if os.path.lexists(dst):
+                continue  # the container's own entry, a whiteout included
+            todo.append((src, dst))
+        if todo:
+            writable(udir)
+        for src, dst in todo:
+            if os.path.islink(src):
+                os.symlink(os.readlink(src), dst)
+            elif os.path.isdir(src):
+                os.mkdir(dst, 0o700)
+                created.append((src, dst))
+            elif os.path.isfile(src):
+                shutil.copy2(src, dst, follow_symlinks=False)
+        # a directory os.walk follows next must not be skipped for being new
+        dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(root, d))]
+
+    for src, dst in reversed(created):
+        shutil.copystat(src, dst, follow_symlinks=False)
+    for path, mode in reversed(reopen):
+        os.chmod(path, mode)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3 or not all(os.path.isdir(p) for p in sys.argv[1:]):
+        sys.exit("usage: android-flatten-data LOWER UPPER (both directories)")
+    flatten(os.path.realpath(sys.argv[1]), os.path.realpath(sys.argv[2]))

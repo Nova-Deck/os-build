@@ -352,9 +352,63 @@ rm -rf "$P/sdk34" "$C/Lepton 14"; mkdir -p "$S"; echo 34 >"$S/data-sdk"
 rm -rf "$C"; echo 30 >"$S/data-sdk"
 [[ "$(pick)" == "3029110 $C/Lepton" ]] && ok "nothing installed: Lepton (3029110) is the one to install" \
     || bad "nothing installed picked: $(pick)"
+# A move that failed (migrate.failed) keeps the container on Lepton until the marker is deleted.
+rm -f "$S/data-sdk"; mkdir -p "$S/data/baked/data_overlay/system"; : >"$S/migrate.failed"
+fake_lepton "$C/Lepton" 30; fake_lepton "$C/Lepton 14" 34; mkdir -p "$P/sdk34"
+[[ "$(pick)" == "3029110 $C/Lepton" ]] && ok "a failed move to Android 14 stays on Lepton (migrate.failed)" \
+    || bad "a failed move was retried: $(pick)"
+rm -f "$S/migrate.failed"; rm -rf "$C" "$P/sdk34"
+# An existing container never recorded: only Lepton (Android 11) could have booted it.
+[[ "$(HOME="$H" bash "$RUNTIME" data-sdk 2>/dev/null)" == 30 ]] \
+    && ok "a container from before data-sdk counts as booted on Android 11" || bad "unrecorded data-sdk: '$(HOME="$H" bash "$RUNTIME" data-sdk 2>/dev/null)'"
+rm -rf "$S/data"
+[[ -z "$(HOME="$H" bash "$RUNTIME" data-sdk 2>/dev/null)" ]] \
+    && ok "an empty container has booted on nothing yet" || bad "an empty container reports an SDK"
+# The move itself, in order: room checked, backup, the old bake flattened in, then the boot; a boot
+# that never completes restores the backup.
+mig="$(awk '/^migrate_data\(\) \{/,/^\}/' "$RUNTIME")"
+pos() { grep -n -m1 -F "$1" <<<"$mig" | cut -d: -f1; }
+p_room="$(pos 'df --output=avail')"; p_tar="$(pos 'tar --xattrs')"; p_flat="$(pos '"$FLATTEN"')"
+[[ -n $p_room && -n $p_tar && -n $p_flat && $p_room -lt $p_tar && $p_tar -lt $p_flat ]] \
+    && ok "a move checks for room, backs the data up, then flattens the old bake in" \
+    || bad "migrate_data order: room=$p_room backup=$p_tar flatten=$p_flat"
+grep -qF '[[ -n "$MIGRATING_FROM" ]] && undo_migration' "$RUNTIME" \
+    && ok "a move whose first boot never completes is undone" || bad "a failed first boot on the new Android keeps the moved data"
 grep -qF 'echo "$sdk" >"${SYS}/data-sdk"' "$RUNTIME" \
     && ok "a finished boot records the SDK the shared /data now belongs to" \
     || bad "nothing records which SDK the shared /data booted on"
+
+# Moving a container to a newer Android: the old Lepton's bake (the /data overlay's lower dir) is
+# copied into the container's own layer first, so the new Android boots over the WHOLE old /data and
+# runs its real upgrade -- with Lepton 14's bake as the lower dir instead, its users/userlist.xml (14's
+# version) hid 11's, the user upgrade never ran and Play services crash-looped.
+FLAT="$ROOT/rootfs/overlay/usr/lib/novadeck/android-flatten-data"
+lo="$TMP/flat/lower"; up="$TMP/flat/upper"
+mkdir -p "$lo/system/users" "$lo/misc/opq" "$lo/media" "$lo/new/sub" "$up/system/users" "$up/misc/opq" "$up/media"
+echo old11 >"$lo/system/users/userlist.xml"; echo bake0 >"$lo/system/users/0.xml"; echo mine0 >"$up/system/users/0.xml"
+echo gone >"$lo/system/deleted.txt"; mknod "$up/system/deleted.txt" c 0 0
+echo hidden >"$lo/misc/opq/x"; python3 -c "import os,sys; os.setxattr(sys.argv[1], 'user.overlay.opaque', b'y')" "$up/misc/opq"
+echo deep >"$lo/new/sub/f"; chmod 0751 "$lo/new"; ln -s ../system "$lo/new/link"
+echo m >"$lo/media/m"; chmod 0550 "$up/media"
+python3 -c "import os,sys; os.setxattr(sys.argv[1], 'user.lepton', b'kept')" "$lo/system/users/userlist.xml"
+python3 "$FLAT" "$lo" "$up" && cp -a "$up" "$TMP/flat/once" && python3 "$FLAT" "$lo" "$up"
+[[ "$(cat "$up/system/users/userlist.xml")" == old11 && "$(cat "$up/system/users/0.xml")" == mine0 ]] \
+    && ok "flatten: the old bake's files come in, the container's own are never overwritten" \
+    || bad "flatten: userlist.xml='$(cat "$up/system/users/userlist.xml" 2>&1)' 0.xml='$(cat "$up/system/users/0.xml")'"
+[[ -c "$up/system/deleted.txt" && ! -e "$up/misc/opq/x" ]] \
+    && ok "flatten: a whiteout stays deleted, an opaque directory gets nothing from below" \
+    || bad "flatten brought back something the container had deleted or hidden"
+[[ "$(cat "$up/new/sub/f")" == deep && "$(stat -c %a "$up/new")" == 751 && "$(readlink "$up/new/link")" == ../system ]] \
+    && ok "flatten: missing directories come with their modes, symlinks as symlinks" \
+    || bad "flatten: new/ mode $(stat -c %a "$up/new" 2>&1), link '$(readlink "$up/new/link")'"
+[[ "$(cat "$up/media/m")" == m && "$(stat -c %a "$up/media")" == 550 ]] \
+    && ok "flatten: a read-only directory of the container's gets the files, and keeps its mode" \
+    || bad "flatten: media/m or media's mode (now $(stat -c %a "$up/media"))"
+[[ "$(python3 -c "import os,sys; print(os.getxattr(sys.argv[1], 'user.lepton').decode())" "$up/system/users/userlist.xml" 2>&1)" == kept ]] \
+    && ok "flatten: the bake's xattrs come with its files" || bad "flatten dropped the bake's xattrs"
+diff -r --no-dereference "$TMP/flat/once" "$up" >/dev/null && ok "flatten: a second run changes nothing" \
+    || bad "flatten is not idempotent"
+chmod -R u+w "$TMP/flat"   # the read-only media/ above, so the EXIT trap can remove it
 
 # restore-services.py inserts before the one anchor, exactly once, and a second run changes nothing.
 cat >"$TMP/SystemServer.smali" <<'SMALI'

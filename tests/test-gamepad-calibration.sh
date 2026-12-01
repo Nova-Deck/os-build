@@ -362,7 +362,13 @@ s = grab.sample()
 check("raw read from the pad's own calibration/raw", s["raw"] == [3, -5, 12, 0, 1801, 1770])
 check("a release counts only after its press was seen", s["released"] == ["b", "y"])
 check("released buttons are handed over once", grab.sample()["released"] == [])
-time.sleep(1.2)                                      # no sample() for longer than the watchdog
+# InputPlumber's QAM button on an Xbox target: Guide down, A down, Guide up, A up. Not an A.
+os.write(w, ev(g.BTN_MODE, 1) + ev(g.BTN_SOUTH, 1) + ev(g.BTN_MODE, 0) + ev(g.BTN_SOUTH, 0))
+os.write(w, ev(g.BTN_EAST, 1) + ev(g.BTN_MODE, 1) + ev(g.BTN_EAST, 0) + ev(g.BTN_MODE, 0))  # B, then Guide
+os.write(w, ev(g.BTN_SOUTH, 1) + ev(g.BTN_SOUTH, 0))  # a plain A still counts
+time.sleep(0.4)
+check("a face button chorded with Guide is not a press", grab.sample()["released"] == ["a"])
+time.sleep(1.2)                                    # no sample() for longer than the watchdog
 check("the watchdog lets go when the page stops polling", not grab.sample()["grabbed"])
 grab.release(); os.close(w)
 

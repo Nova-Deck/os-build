@@ -57,6 +57,9 @@ EVENT = struct.Struct("@llHHi")
 BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_WEST = 0x130, 0x131, 0x133, 0x134
 # Y retries; BTN_WEST too, for a keymap that puts the Y legend on the west code.
 BUTTONS = {BTN_SOUTH: "a", BTN_EAST: "b", BTN_NORTH: "y", BTN_WEST: "y"}
+# Guide. A face button pressed with it is a chord, not a press: InputPlumber sends the QAM button
+# to an Xbox target as Guide+A, so without this the QAM button would answer A.
+BTN_MODE = 0x13C
 VALVE_VENDOR = "28de"
 INPUT_NAME = re.compile(r"input[0-9]+")
 WATCHDOG_S = 3.0
@@ -347,11 +350,22 @@ class PadGrab:
             return False
         for offset in range(0, len(data) - EVENT.size + 1, EVENT.size):
             _, _, etype, code, value = EVENT.unpack_from(data, offset)
-            if etype != EV_KEY or code not in BUTTONS:
+            if etype != EV_KEY:
+                continue
+            guide = (fd, BTN_MODE)
+            if code == BTN_MODE:
+                if value == 1:  # the face buttons already down join the chord
+                    pressed.difference_update({k for k in pressed if k[0] == fd})
+                    pressed.add(guide)
+                elif value == 0:
+                    pressed.discard(guide)
+                continue
+            if code not in BUTTONS:
                 continue
             key = (fd, code)
             if value == 1:
-                pressed.add(key)
+                if guide not in pressed:
+                    pressed.add(key)
             elif value == 0 and key in pressed:
                 pressed.discard(key)
                 with self._lock:

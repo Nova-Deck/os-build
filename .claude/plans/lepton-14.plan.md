@@ -32,9 +32,9 @@ step 6 (the migration) is the real risk.
    and pad layout as for `sdk30`).
 4. **An Android 14 identity**: a certified Android 14 build fingerprint for the props; props generated
    per SDK. Measure what Google needs on HW before choosing.
-5. **The framework fix on 14**: boot a stock 14 guest, see whether the touch keyboard (and the other
+5. **The framework fix on 14** (done, `cbd74e6` + `a81c433`): boot a stock 14 guest, see whether the touch keyboard (and the other
    apps the stripped services break) still crash; port `restore-services.py` / the tools' API only if so.
-6. **The migration**: the first start that moves a container from SDK 30 to 34 tars `/data` to a
+6. **The migration** (done, `00cd01d`, HW owed): the first start that moves a container from SDK 30 to 34 tars `/data` to a
    backup first, keeps it until 14 has booted and settled, and restores it (back onto `3029110`) if
    the first 14 boot fails. A container already on 14 is never moved back.
 7. **HW, on the Odin 3**: copy the current 208 MB `/data` to the host first (a safety copy outside the
@@ -78,6 +78,24 @@ Also seen, not blocking: `android.hardware.atrace@1.0-service` aborts (no tracef
   a 14 variant with its own anchor and list, and compile-odex.sh a 14 variant (no ethernet-service.jar
   on 14; the boot image, BCP and the baked dalvik-cache apex jars differ). Needs from the Odin 3,
   read-only: Lepton 14's `services.jar`, `/init.environ.rc`, the bake's `dalvik-cache/arm64` listing.
+
+## HW run 2 (Odin 3, 2026-12-01) and what it fixed
+
+- `a81c433` the framework fix's guest ART aborted ("BOOTCLASSPATH and DEX2OATBOOTCLASSPATH must not
+  be empty"): ART 14 needs DEX2OATBOOTCLASSPATH. With it the 14 fix built in ~27 s and its services
+  (crossprofileapps, auth, locale, people) came up. DNS, density 320 and the keyboard confirmed.
+- `1d2ed71` every start after the first on 14 died in Lepton's `rm -rf .../media/0`: Android 14
+  leaves /data/media at 0550. start_android restores the owner's write bit before each start.
+- `b568f83` the black screen was Android's own 60 s timeout + screensaver (the guest is on
+  "battery"); now off, and Android is woken on start and before an app comes forward.
+- `00cd01d` Play services still crash-looped ("Cannot access properties for user 0"): the migrated
+  users/0.xml lacked `<userProperties/>` and FLAG_MAIN because Android 14 skipped its user upgrade --
+  Lepton 14's bake (the /data overlay's LOWER dir) brought a userlist.xml at 14's version that hid
+  11's. Step 6 is now: room check, tar backup, flatten the old bake into the container's layer
+  (`android-flatten-data`), boot; undo on a failed first boot (`migrate.failed`); backup dropped at
+  the next start; `novadeck-android rollback`.
+
+Run 3: restore the Android 11 backup on the Odin 3, deploy, launch -- the full migration.
 
 ## Merge rule
 

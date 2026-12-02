@@ -931,6 +931,11 @@ cmd_daemon() {
   asx 'settings put system screen_off_timeout 2147483647; settings put secure screensaver_enabled 0;
        settings put secure screensaver_activate_on_dock 0; settings put secure screensaver_activate_on_sleep 0;
        input keyevent KEYCODE_WAKEUP' >/dev/null || true
+  # Settings crashed on opening: its battery summary asks UsbManager for incompatible chargers, and
+  # Lepton 14's Android runs no USB service (NPE in containsIncompatibleChargers). This setting makes
+  # that check return first. Lepton deletes the settings files whenever it stops the container, so
+  # it is set on every boot like the rest.
+  asx 'settings put secure incompatible_charger_warning_disabled 1' >/dev/null || true
   # Google checked this Android in under whatever identity it had before. With no account signed in
   # yet, clear that so it checks in again as the certified build.
   if [[ -n "$NOVADECK_ANDROID_PROPS" && "$(cat "${SYS}/props-rev" 2>/dev/null)" != "$PROPS_REV" ]]; then
@@ -1069,33 +1074,38 @@ cmd_run() {
   schedule_idle_stop
 }
 
-# At login: a Play Store title, so there is something to start from. Needs no running Android --
-# the APK ships in the image.
+# At login: a Play Store title in the collection, so there is something to start from. Needs no
+# running Android -- the APK ships in the image.
 cmd_setup() {
-  local i sdk desktop icon="${SYS}/icons/com.android.vending.png" apk
-  steam_has com.android.vending && return 0
-  apk="$(compgen -G "${OVERLAY_ROOT}/sdk*/system/product/priv-app/Phonesky/Phonesky.apk" | head -n1 || true)"
-  [[ -n "$apk" ]] || die "no Play Store in this build (${OVERLAY_ROOT}/sdk*/)"
-  mkdir -p "${SYS}/icons"
-  python3 "$APK_INFO" "$apk" "$icon" >/dev/null 2>&1 || true
-  write_desktop com.android.vending "Google Play Store" "$icon"
-  desktop="${DESKTOP_DIR}/novadeck-android-com.android.vending.desktop"
-  # First boot: Steam still has to be signed in and show the library. Keep trying for two hours, and
-  # record the title only once Steam really has it.
-  for ((i = 0; i < 360; i++)); do
-    if steam_add "$desktop" com.android.vending; then
-      grep -qx com.android.vending "${SYS}/titles" 2>/dev/null \
-        || echo com.android.vending >>"${SYS}/titles"
-      # The store has no listing of its own on Play: say so, so nothing ever asks. It still goes
-      # into the collection, now if Steam's UI is already up, else on the daemon's next tick.
-      mkdir -p "${META_DIR}/com.android.vending"
-      : >"${META_DIR}/com.android.vending/.fetched"
-      apply_meta com.android.vending || true
-      return 0
-    fi
+  local i desktop icon="${SYS}/icons/com.android.vending.png" apk
+  if ! steam_has com.android.vending; then
+    apk="$(compgen -G "${OVERLAY_ROOT}/sdk*/system/product/priv-app/Phonesky/Phonesky.apk" | head -n1 || true)"
+    [[ -n "$apk" ]] || die "no Play Store in this build (${OVERLAY_ROOT}/sdk*/)"
+    mkdir -p "${SYS}/icons"
+    python3 "$APK_INFO" "$apk" "$icon" >/dev/null 2>&1 || true
+    write_desktop com.android.vending "Google Play Store" "$icon"
+    desktop="${DESKTOP_DIR}/novadeck-android-com.android.vending.desktop"
+    # First boot: Steam still has to be signed in and show the library. Keep trying for two hours,
+    # and record the title only once Steam really has it.
+    for ((i = 0; ; i++)); do
+      steam_add "$desktop" com.android.vending && break
+      ((i < 360)) || die "Steam never accepted the Play Store shortcut (is anyone signed in?)"
+      sleep 20
+    done
+  fi
+  grep -qx com.android.vending "${SYS}/titles" 2>/dev/null || echo com.android.vending >>"${SYS}/titles"
+  # The store has no listing of its own on Play: say so, so nothing ever asks.
+  mkdir -p "${META_DIR}/com.android.vending"
+  : >"${META_DIR}/com.android.vending/.fetched"
+  # Then the collection, here and not left to the daemon: its tick runs only while Android does,
+  # which on a new install is not until the store is first opened, and Steam's collections load
+  # well after its library has the shortcut (HW Pocket FIT 2026-12-02: the one try at first login
+  # failed, and the store stayed out). Once it is in, apply_meta returns at once on every later login.
+  for ((i = 0; i < 90; i++)); do
+    apply_meta com.android.vending && return 0
     sleep 20
   done
-  die "Steam never accepted the Play Store shortcut (is anyone signed in?)"
+  say "the Play Store is not in the \"${COLLECTION}\" collection yet; the next login tries again"
 }
 
 cmd_idle_stop() {

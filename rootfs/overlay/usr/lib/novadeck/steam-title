@@ -219,11 +219,17 @@ APPLY_JS = r"""
     // error, and every later read rethrows it -- the whole library renders Decky's error page
     // until Steam restarts (HW, Pocket FIT 2026-10-21). Wait for the store the way unifideck's
     // collection-manager does, then look the collection up by tag: "not hydrated yet" must not
-    // read as "absent", or a second collection of the same name is created.
+    // read as "absent", or a second collection of the same name is created. Earlier still,
+    // GetCollection itself throws (its map is not there yet: "reading 'get'", HW Pocket FIT
+    // 2026-12-02, a minute after boot): that is "not yet" too, not a failure.
     let ready = false;
     for (let i = 0; i < 40 && !ready; i++) {
-      const games = collectionStore.GetCollection("type-games");
-      ready = !!(games && Array.isArray(games.allApps));
+      try {
+        const games = collectionStore.GetCollection("type-games");
+        ready = !!(games && Array.isArray(games.allApps));
+      } catch (e) {
+        ready = false;
+      }
       if (!ready) await new Promise(r => setTimeout(r, 500));
     }
     if (!ready) return {error: "collections not loaded yet"};

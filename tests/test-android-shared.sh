@@ -595,6 +595,12 @@ grep -qF "settings put system screen_off_timeout 2147483647; settings put secure
     && grep -qF "settings put secure screensaver_activate_on_dock 0; settings put secure screensaver_activate_on_sleep 0" "$RUNTIME" \
     && ok "Android's display timeout and screensaver are off in the shared container" \
     || bad "the shared container keeps Android's display timeout or screensaver"
+# Lepton 14's Android runs no USB service, and Settings' battery summary asks UsbManager for
+# incompatible chargers: Settings crashed on opening (HW Pocket FIT 2026-12-02). The setting that
+# skips that check must be applied at boot, since Lepton deletes the settings files on every stop.
+awk '/^cmd_daemon\(\)/,/^}/' "$RUNTIME" | grep -qF "settings put secure incompatible_charger_warning_disabled 1" \
+    && ok "Settings' incompatible-charger check (UsbManager, absent on Lepton 14) is off at every boot" \
+    || bad "Settings crashes on Lepton 14: incompatible_charger_warning_disabled is not set at boot"
 # Android 14 leaves /data/media at 0550, and Lepton relinks media/0 with an rm on every start: the
 # owner's write bit is put back before each Lepton start (start_android runs twice when the
 # framework fix is built), or every start after the first one on 14 fails.

@@ -1,8 +1,9 @@
 [Unit]
 Description=Add the Google Play Store to the Steam library
-# Exits at once when Steam already has the shortcut. On a fresh install it waits (up to two hours)
-# for Steam to be signed in with its library up, then adds the shortcut and confirms it landed in
-# shortcuts.vdf.
+# Exits at once when Steam already has the shortcut in the "Google Play" collection. On a fresh
+# install it waits (up to two hours) for Steam to be signed in with its library up, adds the shortcut
+# and confirms it landed in shortcuts.vdf, then keeps trying the collection (up to half an hour)
+# until Steam's collections have loaded.
 After=graphical-session.target
 ConditionUser=deck
 

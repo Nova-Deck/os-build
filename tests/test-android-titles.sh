@@ -67,9 +67,15 @@ awk '/^cmd_setup\(\)/,/^}/' "$RUNTIME" | grep -q 'com.android.vending/.fetched"'
     && ok "setup records that the Play Store has no listing" || bad "setup would ask Play for the store's own listing"
 awk '/^cmd_setup\(\)/,/^}/' "$RUNTIME" | grep -q 'apply_meta com.android.vending' \
     && ok "setup puts the Play Store into the collection" || bad "setup never applies the collection to the store"
-awk '/^cmd_setup\(\)/,/^}/' "$RUNTIME" | grep -qx '      apply_meta com.android.vending || true' \
-    && ok "setup tries the collection once and leaves the rest to the daemon's tick" \
-    || bad "setup waits on Steam's UI to apply the store's collection"
+# The daemon's tick runs only while Android does, which on a new install is not until the store is
+# first opened: setup itself keeps trying until the store is in (HW Pocket FIT 2026-12-02), and an
+# existing shortcut does not make it return before that.
+awk '/^cmd_setup\(\)/,/^}/' "$RUNTIME" | grep -qx '    apply_meta com.android.vending && return 0' \
+    && ok "setup keeps trying the store's collection until it lands" \
+    || bad "setup leaves the store's collection to the daemon's tick"
+! awk '/^cmd_setup\(\)/,/^}/' "$RUNTIME" | grep -q 'steam_has com.android.vending && return' \
+    && ok "an existing store shortcut does not skip the collection" \
+    || bad "setup returns before the collection when the shortcut already exists"
 
 # Exercise the bash functions themselves: source the runtime with a no-op dispatcher, fake the
 # helpers on PATH-independent variables, and drive fetch_meta/apply_meta/sync_meta.
@@ -410,6 +416,10 @@ assert "GetCollectionIDByUserTag(name)" in e and "NewUnsavedCollection" in e and
 # comment explaining why may name it.
 assert "collectionStore.userCollections." not in e.replace("NEVER collectionStore.userCollections:", ""), "userCollections is read"
 assert 'GetCollection("type-games")' in e, "no wait for the collection store to hydrate"
+# Before hydration GetCollection itself throws (HW 2026-12-02): inside the wait that is "not yet".
+w = e[e.index("let ready = false;"):e.index('if (!ready) return {error: "collections not loaded yet"};')]
+assert w.index("try {") < w.index('GetCollection("type-games")') < w.index("} catch (e) {"), \
+    "a throw from GetCollection during the wait fails the call instead of waiting"
 assert "SteamClient.Apps.SetCustomArtworkForApp(appid, data, ext, type)" in e
 assert "appStore.GetAppOverviewByAppID(appid)" in e
 m = re.search(r"art = (\[.*?\]), iconPath = (\".*?\");", e, re.S)

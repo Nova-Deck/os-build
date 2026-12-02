@@ -214,6 +214,15 @@ grep -q '^ExecStart=/usr/bin/novadeck-android daemon$' "$UNIT" \
 grep -q '^KillMode=mixed$' "$UNIT" \
     && ok "KillMode=mixed, so Lepton stops its own container" \
     || bad "KillMode is not mixed -- systemd would kill podman under Lepton's feet"
+# The guest inherits RLIMIT_NICE from this unit: at the default 0, binder cannot even reset a thread
+# to nice 0 and the kernel logs "RLIMIT_NICE not set" for each try. -8 matches the games' ceiling.
+LIMITS="$ROOT/rootfs/overlay/etc/security/limits.d/15-proton-nice.conf"
+grep -q '^LimitNICE=-8$' "$UNIT" \
+    && ok "LimitNICE=-8, so binder can set the guest's thread priorities" \
+    || bad "novadeck-android.service has no LimitNICE=-8 -- the kernel log fills with 'binder: RLIMIT_NICE not set'"
+grep -Eq '^\*[[:space:]]+hard[[:space:]]+nice[[:space:]]+-8$' "$LIMITS" \
+    && ok "it matches the hard nice ceiling games get (15-proton-nice.conf)" \
+    || bad "15-proton-nice.conf no longer grants -8 -- re-check LimitNICE in novadeck-android.service against it"
 grep -q '^ConditionUser=deck$' "$UNIT" && grep -q '^ConditionUser=deck$' "$SETUP_UNIT" \
     && ok "both units run for deck only" || bad "a unit is missing ConditionUser=deck"
 [[ -L $SETUP_WANTS && "$(readlink "$SETUP_WANTS")" == /usr/lib/systemd/user/novadeck-android-setup.service ]] \
@@ -595,6 +604,22 @@ grep -qF "settings put system screen_off_timeout 2147483647; settings put secure
     && grep -qF "settings put secure screensaver_activate_on_dock 0; settings put secure screensaver_activate_on_sleep 0" "$RUNTIME" \
     && ok "Android's display timeout and screensaver are off in the shared container" \
     || bad "the shared container keeps Android's display timeout or screensaver"
+# Lepton streams the guest's whole logcat to its stdout, which is the unit's journal (15-64k lines
+# a minute, HW Pocket FIT 2026-12-02). The runtime's own pattern must drop those lines -- coloured,
+# plain and logcat's buffer banners -- and keep Lepton's messages and ours.
+eval "$(grep -m1 '^GUEST_LOG_LINE=' "$RUNTIME")"
+kept="$(printf '%s\n' $'\e[32m12-02 21:24:52.108  2764  4698 I NamespaceManager: Package x\e[0m' \
+    '12-02 21:40:53.888 14876 17899 I Process : Sending signal. PID: 14876 SIG: 9' \
+    $'\e[31m12-02 21:11:18.781   622   622 E AndroidRuntime: FATAL EXCEPTION: main\e[0m' \
+    '--------- beginning of crash' '--------- switch to main' \
+    'Boot complete!' 'novadeck-android: com.rovio.baba: in the "Google Play" collection' \
+    'logcat: Unexpected EOF!' | grep -avE "$GUEST_LOG_LINE")"
+[[ "$kept" == $'Boot complete!\nnovadeck-android: com.rovio.baba: in the "Google Play" collection\nlogcat: Unexpected EOF!' ]] \
+    && ok "the guest's logcat stays out of the journal; Lepton's messages and ours pass" \
+    || bad "the guest-log filter kept: ${kept//$'\n'/ | }"
+grep -qF '"$LEPTON" waitforexitandrun > >(grep --line-buffered -avE "$GUEST_LOG_LINE" || true) &' "$RUNTIME" \
+    && ok "Lepton's output goes through that filter, line-buffered" \
+    || bad "Lepton's output reaches the journal unfiltered"
 # Lepton 14's Android runs no USB service, and Settings' battery summary asks UsbManager for
 # incompatible chargers: Settings crashed on opening (HW Pocket FIT 2026-12-02). The setting that
 # skips that check must be applied at boot, since Lepton deletes the settings files on every stop.

@@ -13,3 +13,9 @@ ExecStart=/usr/bin/novadeck-android daemon
 # SIGTERM goes to novadeck-android alone, which has Lepton stop its container cleanly.
 KillMode=mixed
 TimeoutStopSec=30
+# Android's binder resets a thread's nice after every call, and a rootless container cannot: with
+# RLIMIT_NICE at its default 0, even putting a thread back at nice 0 is refused, and the kernel logs
+# "binder: <tid> RLIMIT_NICE not set" for each one (~1,700 a minute under load, HW Pocket FIT
+# 2026-12-02). Lepton, podman and the whole guest inherit this limit from here. -8 is the ceiling
+# etc/security/limits.d/15-proton-nice.conf already grants games, below PipeWire's -11.
+LimitNICE=-8

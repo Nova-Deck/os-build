@@ -440,6 +440,10 @@ android_rc="$stage/$android_slot/vendor/etc/init/novadeck-gfx.rc"
 [ -s "$android_rc" ] || { echo "ERROR: ${android_rc#"$stage"} is missing -- rootfs/overlay's copy was clobbered by the payload merge, and the guest will run on zink" >&2; exit 1; }
 grep -q 'mesa.loader.driver.override msm' "$android_rc" \
   || { echo "ERROR: ${android_rc#"$stage"} no longer sets the mesa driver override -- Lepton forces zink, whose frames flash black bars on our host stack" >&2; exit 1; }
+# Same merge, same gate: the guest's atrace HAL .rc, replaced by one with no service (see the file).
+atrace_rc="$stage/$android_slot/vendor/etc/init/android.hardware.atrace@1.0-service.rc"
+[ -f "$atrace_rc" ] && ! grep -q '^service ' "$atrace_rc" \
+  || { echo "ERROR: ${atrace_rc#"$stage"} is missing or defines a service -- the guest's atrace HAL would abort every 5 s and flood its log" >&2; exit 1; }
 # THE FOSSILIZE LAYER, and the host-side manifest that makes it findable. Both are REQUIRED
 # for any Android title to launch at all — this is not a rendering nicety.
 #

@@ -1,0 +1,15 @@
+# novadeck: no atrace HAL in Lepton's Android guest. This file REPLACES the guest's own
+# /vendor/etc/init/android.hardware.atrace@1.0-service.rc (Lepton bind-mounts every file under
+# /usr/share/guestos/android at its matching path), and defines no service on purpose.
+#
+# WHY. The HAL needs tracefs, which the guest cannot read: Lepton binds the host's
+# /sys/kernel/tracing in, but it is root's 0700 directory and the container runs as the deck
+# user. So vendor.atrace-hal-1-0 aborts the moment it starts ("tracefs must be mounted at
+# either/sys/kernel/tracing or /sys/kernel/debug/tracing"), and init restarts it every 5 s for the
+# life of the container. Each abort writes a full tombstone: measured on Lepton 14 (Pocket FIT
+# 2026-12-02), it was most of the guest's log, and it pushed a real app death out of the crash
+# buffer. The stock file's `on late-init` chmods target the same unreadable tracefs and go with it.
+#
+# Nothing in the guest needs the HAL to run: it only serves systrace/perfetto vendor categories.
+#
+# REMOVE THIS if the guest is ever given a readable tracefs.

@@ -144,6 +144,17 @@ grep -q 'rootfs/overlay.s copy was clobbered by the payload merge' "$ASSEMBLE" \
     && ok "assembler verifies the .rc survived the payload merge" \
     || bad "no build-time check that the .rc is still in the staged slot"
 
+# The guest's atrace HAL cannot read tracefs and aborts every 5 s for the life of the container,
+# each time with a tombstone (HW Pocket FIT 2026-12-02). Its .rc is REPLACED by one with no service:
+# the file name must be the guest's own, or Lepton mounts it beside the original and nothing changes.
+ATRACE="$ROOT/rootfs/overlay/$SLOT/vendor/etc/init/android.hardware.atrace@1.0-service.rc"
+[[ -f $ATRACE ]] && ! grep -q '^service ' "$ATRACE" && ! grep -q '^on ' "$ATRACE" \
+    && ok "the guest's atrace HAL .rc is replaced by one that starts nothing" \
+    || bad "no service-free android.hardware.atrace@1.0-service.rc in the slot -- the atrace HAL keeps crash-looping"
+grep -q 'android.hardware.atrace@1.0-service.rc' "$ASSEMBLE" \
+    && ok "assembler verifies the atrace .rc survived the payload merge" \
+    || bad "no build-time check that the atrace .rc is still in the staged slot"
+
 echo
 echo "the logcat capture (dev cards only)"
 

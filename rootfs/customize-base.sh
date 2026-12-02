@@ -259,8 +259,8 @@ BOOTSTRAP_PKGS=(base)
 #                 so ~28 MB of checkpoint/restore machinery (criu, protobuf, python-protobuf,
 #                 libnet, nftables) arrives that Lepton never uses — the Steam Frame's crun
 #                 depends on criu too, so we keep it.
-# The whole stack (podman crun conmon passt netavark containers-common criu yajl) is an OVERLAY
-# build since mash-20260401 dropped it from the public snapshot; packages/podman/PKGBUILD says why.
+# The whole stack resolves from the pinned snapshot, which has left it out before (mash-20260401
+# through mash-20260704, when packages/ built it): diff the locked names on every bump.
 #   passt         pasta, the rootless network backend. NOT slirp4netns: liblepton/networking.sh
 #                 builds `-I eth0 --ipv4-only --no-ndp --no-dhcp --no-dhcpv6`, which are pasta
 #                 flags. It is also a hard dep of podman, so it would arrive regardless.
@@ -268,7 +268,7 @@ BOOTSTRAP_PKGS=(base)
 #                 here or it does not ship. `overlay` and `fuse` are both in /proc/filesystems.
 # netavark comes in behind containers-common, which hard-depends on the virtual
 # `container-network-stack` that only netavark provides. Lepton uses pasta, so it ships installed and
-# unused; same argument as criu. Our netavark drops Arch's aardvark-dns dependency, as the Frame's does.
+# unused; same argument as criu. netavark 2.0 hard-depends on aardvark-dns (2.2M), so that ships too.
 # The rest of the rootless prerequisites were already satisfied and needed no CHANGE — newuidmap/
 # newgidmap (shadow), /etc/subuid + /etc/subgid for deck, user namespaces, overlay, fuse, and
 # podman's other hard deps (gpgme, sqlite, libseccomp, iptables) are all already there. Two of them

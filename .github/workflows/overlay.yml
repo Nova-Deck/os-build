@@ -66,8 +66,8 @@ on:
       - 'packages/*/source.pin'
       - 'packages/*/patches/**'
       - 'packages/*/PKGBUILD'
-      # `local_sources:` beside a local PKGBUILD (packages/yajl, packages/containers-common; the
-      # build-time checks of packages/gogdl and packages/legendary).
+      # `local_sources:` beside a local PKGBUILD (the build-time checks of packages/gogdl and
+      # packages/legendary).
       - 'packages/*/*.patch'
       - 'packages/*/*.conf'
       - 'packages/*/*.py'

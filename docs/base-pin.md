@@ -82,8 +82,9 @@ with, so every `packages/*` rebuilds.
 
 Diff the locked package NAMES as well as the versions. A snapshot can drop packages the image
 installs: `mash-20260401` dropped the whole podman stack Lepton runs on (podman, crun, conmon,
-passt, netavark, containers-common, criu, yajl), so those are now overlay builds from the recipes
-the previous snapshot published under `sources/`.
+passt, netavark, containers-common, criu, yajl), so the overlay built them from the recipes the
+previous snapshot published under `sources/`, until `mash-20260801.2.pvt` published the stack again.
+A package can also come BACK: check whether an overlay build can return to the snapshot's.
 
 ## Where the PKGBUILDs are
 

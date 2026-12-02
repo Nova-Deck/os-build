@@ -554,7 +554,7 @@ jobs:
 
           Bump drill — the mash-20260305 bump (2026-09-23) hit every item below at least once:
           - [ ] pin a FROZEN revision (\`.N\` or \`.N.pvt\`); build/lib-pins.sh refuses the bare \`mash-YYYYMMDD\` alias
-          - [ ] diff the locked package NAMES against the new snapshot: a package can leave the public tree while the Frame still ships it from Valve's private layer (mash-20260401 dropped podman — now built in packages/)
+          - [ ] diff the locked package NAMES against the new snapshot: a package can leave the public tree while the Frame still ships it from Valve's private layer (mash-20260401 dropped podman, which packages/ then built), and come back (mash-20260801.2.pvt), so check whether an overlay build can retire
           - [ ] diff the vendor \`pacman.conf\` / \`pacman.mirrorlist\` against the previous snapshot's (\`LocalFileSigLevel\` arrived this way)
           - [ ] \`build/builder.pin\`: sha256 of \`<snapshot>/system.rootfs.zst\`, changed TOGETHER with snapshot.pin
           - [ ] \`make overlay\` — the builder pin is in every overlay input hash, so ALL packages rebuild

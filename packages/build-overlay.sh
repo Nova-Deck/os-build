@@ -98,12 +98,12 @@ mkdir -p "$STAGE" "$REPO_DIR" "$STAMPS"
 # --- overlay packages that build against OTHER overlay packages ----------------------------------
 # `needs: <name>...` in a source.pin names overlay packages that must be INSTALLED before this one
 # builds — makedepends (or global depends, which makepkg -s installs too) that the snapshot does not
-# carry. crun links criu + yajl, and none of the three is in the snapshot since mash-20260401.
+# carry. boxtron needs dosbox-staging, which needs iir1, munt and asio; none is in the snapshot.
 # Three consequences, all here:
 #   ORDER    PINS is re-sorted so every package comes after what it needs (stable: otherwise
 #            alphabetical, as before).
-#   --only   a selection pulls in its needs, transitively — a CI job that builds crun alone has no
-#            criu to install otherwise. An up-to-date need is still skipped by its stamp.
+#   --only   a selection pulls in its needs, transitively — a CI job that builds boxtron alone has
+#            no dosbox-staging to install otherwise. An up-to-date need is still skipped by its stamp.
 #   INSTALL  the build container `pacman -U`s the needed artifacts (named by their stamps' .files)
 #            after its -Sy, so makepkg -s finds them satisfied. No repo db is involved: the index is
 #            rebuilt only at the end, and a --no-index job never has one.
@@ -405,10 +405,10 @@ fi
 # The patches build-overlay injects carry 'SKIP' (packages/overlay-pkgbuild.py); inputhash.sh has
 # already hashed them. Never use --skipinteg to make room for a source: it turns EVERY checksum
 # off, tarballs included, and tests/test-overlay-pkgbuild.sh fails on it. --skippgpcheck is
-# needed because the builder's keyring is empty and makepkg fetches no keys, so the signed git
-# tags (crun, podman) would fail. Their content is pinned by checksum all the same (makepkg >= 6.1
-# hashes a git source's checked-out tree), and a signature is checked by hand when a pin is bumped
-# (mesa's .sig, see its PKGBUILD).
+# needed because the builder's keyring is empty and makepkg fetches no keys, so any signed source
+# would fail. Its content is pinned by checksum all the same (makepkg >= 6.1 hashes a git source's
+# checked-out tree too), and a signature is checked by hand when a pin is bumped (mesa's .sig, see
+# its PKGBUILD).
 pins_builder_ensure >/dev/null
 
 # ONE FRESH CONTAINER PER PACKAGE. An earlier design built every package in a single shared

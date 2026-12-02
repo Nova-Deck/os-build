@@ -247,10 +247,10 @@ A recipe's own `source=()` often names local files next to it (a config, or patc
 `prepare()` applies itself). List them so they are staged beside the PKGBUILD:
 
 ```
-name: yajl
+name: legendary
 pkgbuild_local: PKGBUILD
 pkgrel_suffix: 1
-local_sources: yajl-2.1.0-CVE-2017-16516.patch yajl-0009-Allow-cmake-4.0.patch
+local_sources: check-dry-run.py check-save-filters.py
 ```
 
 These are NOT `patches:`. `patches:` are novadeck patches that `build-overlay.sh` injects into
@@ -265,10 +265,10 @@ recipe depends (at build time, or through a global `depends=`) on something only
 builds, name it:
 
 ```
-name: crun
+name: boxtron
 pkgbuild_local: PKGBUILD
 pkgrel_suffix: 1
-needs: yajl criu
+needs: dosbox-staging
 ```
 
 `build-overlay.sh` then:
@@ -279,8 +279,7 @@ needs: yajl criu
 - adds that closure to `--only <name>`, because a fresh tree has nothing to install.
 
 Only list what the build needs. A runtime-only dependency belongs in the PKGBUILD's `depends=` and
-is resolved by the image's own install (podman needs nothing here, although it depends on crun at
-runtime).
+is resolved by the image's own install.
 
 Current overlay:
 - `gamescope/` — **local PKGBUILD** building gamescope `3.16.28` (newer-Turnip/ROCKNIX parity)
@@ -299,13 +298,6 @@ Current overlay:
   redesigned — the *only* reason we build it is that 1.14 cannot install a dm-verity bundle on a
   kernel `>= 6.19` (upstream fixed it first in `v1.15.1`) and we ship 7.1.x. No novadeck patches.
   Unlike the entries above it outranks holo's build by `pkgver`, not just by repo order.
-- **The Lepton container stack**: `yajl/`, `criu/`, `crun/`, `conmon/`, `passt/`, `netavark/`,
-  `containers-common/`, `podman/`, all **local PKGBUILDs**. `mash-20260401` stopped shipping all of
-  them, so they are built here from the recipes the previous snapshot published under `sources/`
-  (each header names its tarball), slimmed toward what the Frame ships: no libkrun in crun, no
-  aardvark-dns behind netavark, no podman-docker split, and passt at the Frame's version. Lepton
-  networks through pasta, so netavark is only installed because containers-common requires a
-  `container-network-stack`.
 - `legendary/` — **local PKGBUILD** building legendary `0.20.43` (the Heroic fork) from its GitHub
   tag. The Epic store CLI for alien-games milestone 1, absent from holo like `f3`. Pure Python, so
   `arch=any` — upstream's x86_64 freeze is a convenience for Deck users and taking it would have

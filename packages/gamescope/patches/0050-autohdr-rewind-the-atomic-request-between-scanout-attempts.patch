@@ -1,0 +1,54 @@
+From: Philippe Simons <simons.philippe@gmail.com>
+Subject: [PATCH] autohdr: rewind the atomic request between scanout attempts
+
+The provider puts the AutoHDR game layer on a plane by trying the colour
+pipelines in turn. libliftoff rewinds the request itself when a test
+commit fails, but not when an attempt passes and the provider still
+rejects it because it needs composition: that attempt's whole plane
+allocation stays in the request. The next attempt, or gamescope's
+composition fallback, is then built on top of it, and every property it
+does not set again -- COLOR_PIPELINE on a plane that now carries
+something else among them -- keeps the rejected attempt's value.
+
+Take the request's cursor once, rewind to it before every attempt, and
+again when the provider keeps none. Armada's AutoHDR (PR #753) rewinds
+the same way.
+---
+diff --git a/src/color_provider.h b/src/color_provider.h
+index b8e29c5..c2a3d7b 100644
+--- a/src/color_provider.h
++++ b/src/color_provider.h
+@@ -195,9 +195,10 @@ namespace gamescope
+ 				std::span<liftoff_layer *const> layers;
+ 				liftoff_output *output;
+ 				drmModeAtomicReq *request;
++				int cursor;
+ 				uint32_t flags;
+ 				const liftoff_output_apply_options &options;
+-			} context{ planes, layers, output, request, flags, options };
++			} context{ planes, layers, output, request, drmModeAtomicGetCursor( request ), flags, options };
+ 			const gamescope_color_scanout_ops ops{
+ 				.data = &context, .pipeline_count = planes.size(), .layer_count = layers.size(),
+ 				.pipeline = []( void *data, size_t index ) -> uint64_t {
+@@ -211,13 +212,20 @@ namespace gamescope
+ 				},
+ 				.apply = []( void *data ) {
+ 					const auto &ctx = *static_cast<Context *>( data );
++					// An attempt the provider rejected (it passed the test commit but needs
++					// composition) leaves its whole allocation in the request: start over.
++					drmModeAtomicSetCursor( ctx.request, ctx.cursor );
+ 					return liftoff_output_apply( ctx.output, ctx.request, ctx.flags, &ctx.options );
+ 				},
+ 				.needs_composition = []( void *data ) -> uint32_t {
+ 					return liftoff_output_needs_composition( static_cast<Context *>( data )->output );
+ 				},
+ 			};
+-			return provider->api->scanout( provider->instance, gameLayerMask, &ops );
++			const int ret = provider->api->scanout( provider->instance, gameLayerMask, &ops );
++			// None kept: the composition fallback must not inherit the last attempt either.
++			if ( ret != 0 )
++				drmModeAtomicSetCursor( request, context.cursor );
++			return ret;
+ 		}
+ 
+ #endif

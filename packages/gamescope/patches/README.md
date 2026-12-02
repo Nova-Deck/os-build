@@ -39,6 +39,7 @@ root (the `gamescope/` checkout inside makepkg's `$srcdir`) by
 0047-gamescope-add-hooks-for-an-optional-external-color-provider.patch    (ConVar auto_hdr; env gamescope_auto_hdr=1)
 0048-autohdr-the-autohdr-colour-provider.patch    (built by ../PKGBUILD into libnovadeck-autohdr.so.2)
 0049-autohdr-shape-the-curve-with-the-hdr-input-gain.patch
+0050-autohdr-rewind-the-atomic-request-between-scanout-attempts.patch
 ```
 
 `0008`-`0013` are **retired** (see below). The numbering is kept as-is rather than compacted, so
@@ -488,6 +489,11 @@ whose DPU has plane LUTs may declare one (`tests/test-display-profile.sh` enforc
   clamped it below SDR white: on the Pocket Max (Steam gain 2.25) everything above ~0.69 SDR input
   came out flat at ~427 nits (#148). The provider now uses the gain to shape the curve (the expansion
   aims at target / gain), so SDR white still lands on the panel target. At gain 1 nothing changes.
+- `0050` (ours) rewinds the atomic request between the provider's scanout attempts. An attempt
+  that passes the test commit but needs composition is rejected by the provider, yet libliftoff
+  leaves its whole allocation in the request, so the next attempt or the composition fallback
+  inherited its properties (COLOR_PIPELINE on a plane now carrying something else). Armada's
+  AutoHDR (PR #753) rewinds the same way.
 
 Drop the patch files here with those exact names (or rename and update `source.pin`'s
 `patches:` line). **Until a declared patch is present, `make overlay` / `make base` fail fast**

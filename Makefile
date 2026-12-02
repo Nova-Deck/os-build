@@ -540,6 +540,7 @@ test: verify-lock ## Run the offline bootctl/post-install/boot-disk/pairingd/pow
 	bash $(TESTS_DIR)/test-android-titles.sh
 	bash $(TESTS_DIR)/test-mesa-source.sh
 	bash $(TESTS_DIR)/test-overlay-pkgbuild.sh
+	bash $(TESTS_DIR)/test-overlay-scheduler.sh
 	bash $(TESTS_DIR)/test-video-decode.sh
 	bash $(TESTS_DIR)/test-proton-dxvk.sh
 	bash $(TESTS_DIR)/test-proton-nice.sh

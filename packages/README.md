@@ -172,6 +172,26 @@ packages/build-overlay.sh --only mesa       # force one package, skip re-examini
 packages/inputhash.sh packages/mesa         # the digest that decides
 ```
 
+**Several packages build at once.** Each still builds in its own fresh container, so
+`build-overlay.sh` runs up to `--jobs N` of them side by side, longest first (by the last build's
+time, `.stamps/<name>.secs`). A package starts only after everything it `needs:` has built. The
+default is auto on a dev box (one per 4 cores and per 8 GB of installed RAM, whichever is lower, at
+most 4) and 1 on CI. Under qemu this pays even though ninja, cargo and go already use every core:
+emulated configure scripts, pacman, links and packaging each sit on one core for long stretches.
+
+```
+NOVADECK_OVERLAY_JOBS=3 make overlay                  # or: packages/build-overlay.sh --jobs 3
+tail -f work/overlay-build/aarch64/.logs/mesa.log     # follow one build when several run
+NOVADECK_OVERLAY_JOBS=1 make overlay                  # one at a time, output streamed as before
+```
+
+Every build also gets `MAKEFLAGS=-j<cores> -l<cores>` and `CMAKE_BUILD_PARALLEL_LEVEL`, because
+plain make and `cmake --build` over Makefiles otherwise compile one file at a time (the builder's
+makepkg.conf leaves MAKEFLAGS unset). `NOVADECK_OVERLAY_THREADS` overrides the count. A failed build
+no longer stops the others: they run to the end and keep their stamps, anything that `needs:` the
+failed one is not started, the run fails before indexing, and the next run rebuilds only what
+failed. `tests/test-overlay-scheduler.sh` covers the ordering and the failure handling.
+
 Cost matters here because it is what shapes the CI design: a cold build of all eight is **~4h on a
 dev box** under arm64 emulation (`fex-emu` alone ~2h) but **~34 minutes on a native aarch64 runner**.
 If a build starts unexpectedly, check the stamp before assuming something is broken:

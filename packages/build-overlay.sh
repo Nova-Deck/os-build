@@ -24,7 +24,7 @@
 # the GitLab raw endpoint and makepkg clones the actual sources from public GitHub/freedesktop.
 # Reads build/builder.pin (via build/lib-pins.sh). Re-run is cheap to invoke but an emulated build itself is slow.
 #
-#   packages/build-overlay.sh [--only <name>]... [--no-index] [--prune-retired]
+#   packages/build-overlay.sh [--only <name>]... [--no-index] [--prune-retired] [--jobs N]
 #   packages/build-overlay.sh --verify-sources [--only <name>]...
 #
 # --only    build ONLY the named package(s), instead of every package whose inputs changed.
@@ -42,6 +42,10 @@
 #           checksums, building nothing. The repo, the stamps and the db are not touched. It
 #           reports every package and fails if any did, so one stale hash does not hide the next.
 #           Minutes, where finding the same thing by rebuilding would take hours.
+# --jobs N  build up to N packages at once, each still in its own container, a package only after
+#           everything it `needs:`. Default: auto locally (from cores and RAM, see "How many at
+#           once" below), 1 on CI. NOVADECK_OVERLAY_JOBS sets the same. Every build logs to
+#           work/overlay-build/<arch>/.logs/<name>.log; one at a time, it also streams as before.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -50,13 +54,16 @@ ONLY=()
 DO_INDEX=1
 PRUNE_RETIRED=0
 VERIFY=0
+JOBS="${NOVADECK_OVERLAY_JOBS:-}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --only) [ $# -ge 2 ] || { echo "--only needs a package name" >&2; exit 2; }; ONLY+=("$2"); shift 2 ;;
     --no-index) DO_INDEX=0; shift ;;
     --prune-retired) PRUNE_RETIRED=1; shift ;;
     --verify-sources) VERIFY=1; shift ;;
-    -h|--help) sed -n '2,44p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --jobs) [ $# -ge 2 ] || { echo "--jobs needs a number" >&2; exit 2; }; JOBS="$2"; shift 2 ;;
+    --jobs=*) JOBS="${1#--jobs=}"; shift ;;
+    -h|--help) sed -n '2,48p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown argument '$1' (try --help)" >&2; exit 2 ;;
   esac
 done
@@ -356,7 +363,7 @@ retired=0
       [ -n "$old" ] && rm -f "$REPO_DIR/$old"
     done < "$STAMPS/$name.files"
   fi
-  rm -f "$STAMPS/$name.hash" "$STAMPS/$name.files"
+  rm -f "$STAMPS/$name.hash" "$STAMPS/$name.files" "$STAMPS/$name.secs"
   retired=$((retired + 1))
 done
 
@@ -428,24 +435,109 @@ else
   esac
   echo "[overlay] building ${#BUILD_NAMES[@]} changed package(s) in isolated containers ($how)" >&2
 fi
-for name in "${BUILD_NAMES[@]}"; do
+# --- How many at once ----------------------------------------------------------------------------
+# Each package still builds in its own fresh container (above), so several can run side by side.
+# The one ordering they have is `needs:`: a package installs what it needs from /repo, so it starts
+# only once those have built (the scheduler below waits for them, whatever --jobs says). What the
+# containers share is handled here: /ccache is handed back to the host once, at the end, and /repo
+# is never chowned to the builder (the host writes stamps under it while other builds run).
+#
+# Why it pays even though most builds already use every core (ninja, cargo, go): under qemu a build
+# spends long stretches on ONE core, in configure scripts, pacman, makepkg's packaging and
+# compression, and links. Another package's compile fills those. The cap is memory, not cores: an
+# emulated compile is heavier than a native one. Auto takes one job per 4 cores and per 8 GB of
+# installed RAM, whichever is lower, at most 4. Installed RAM, not MemTotal: the kernel reserves some
+# at boot, so 32 GB reads as about 31 GiB, and dividing by 7.5 GiB absorbs that. CI stays at 1: a
+# hosted runner has 4 cores and 16 GiB, and overlay.yml fans out by package (--only) anyway.
+if [ -z "$JOBS" ] || [ "$JOBS" = auto ]; then
+  if [ -n "${CI:-}" ]; then
+    JOBS=1
+  else
+    cores="$(nproc 2>/dev/null || echo 1)"
+    mem_jobs="$(awk '/^MemTotal:/ { print int($2 / (7.5 * 1048576)) }' /proc/meminfo 2>/dev/null || echo 0)"
+    JOBS=$(( cores / 4 )); [ "${mem_jobs:-0}" -lt "$JOBS" ] && JOBS="${mem_jobs:-0}"
+    [ "$JOBS" -gt 4 ] && JOBS=4
+    [ "$JOBS" -lt 1 ] && JOBS=1
+  fi
+fi
+case "$JOBS" in ''|*[!0-9]*|0) echo "--jobs / NOVADECK_OVERLAY_JOBS must be a positive number (got '$JOBS')" >&2; exit 2 ;; esac
+if [ ${#BUILD_NAMES[@]} -gt 0 ] && [ "$JOBS" -gt "${#BUILD_NAMES[@]}" ]; then JOBS=${#BUILD_NAMES[@]}; fi
+# `wait -n -p` (bash 5.1) is how the scheduler learns WHICH build finished.
+if [ "${BASH_VERSINFO[0]}" -lt 5 ] || { [ "${BASH_VERSINFO[0]}" -eq 5 ] && [ "${BASH_VERSINFO[1]}" -lt 1 ]; }; then
+  echo "[overlay] bash ${BASH_VERSION} is too old for build-overlay.sh (needs 5.1 for wait -n -p)" >&2
+  exit 1
+fi
+
+# Threads for the builds that do NOT pick their own: plain make runs one job unless MAKEFLAGS says
+# otherwise (the builder's makepkg.conf leaves it commented out), and so does `cmake --build` over a
+# Makefile generator unless CMAKE_BUILD_PARALLEL_LEVEL does. ninja, cargo and go already use every
+# core. Every core per build even when several run at once: make's -l (load limit) holds back new
+# jobs while the machine is busy, so it fills idle cores without piling on. Not an input of
+# inputhash.sh: it changes how fast a package builds, never what it is.
+THREADS="${NOVADECK_OVERLAY_THREADS:-$(nproc 2>/dev/null || echo 1)}"
+case "$THREADS" in ''|*[!0-9]*|0) echo "NOVADECK_OVERLAY_THREADS must be a positive number (got '$THREADS')" >&2; exit 2 ;; esac
+[ ${#BUILD_NAMES[@]} -eq 0 ] \
+  || echo "[overlay] up to $JOBS build(s) at once (--jobs / NOVADECK_OVERLAY_JOBS), make -j$THREADS each" >&2
+
+# Longest first, so the long poles (mesa, fex-emu under qemu) start at once and the short ones pack
+# around them instead of starting last and running alone. Each successful build records how long it
+# took in .stamps/<name>.secs; a package never timed here falls back to a rough guess, which only
+# decides the order of a first run.
+est_secs() {
+  if [ -f "$STAMPS/$1.secs" ]; then cat "$STAMPS/$1.secs"; return; fi
+  case "$1" in
+    mesa|fex-emu) echo 7200 ;;
+    sunshine|gamescope|scx-scheds|moonlight-qt) echo 3600 ;;
+    mangohud|sddm|lsfg-vk|dosbox-staging|inputplumber) echo 1800 ;;
+    *) echo 600 ;;
+  esac
+}
+if [ ${#BUILD_NAMES[@]} -gt 1 ]; then
+  mapfile -t BUILD_NAMES < <(for n in "${BUILD_NAMES[@]}"; do printf '%s %s\n' "$(est_secs "$n")" "$n"; done \
+                               | sort -k1,1nr -k2,2 | cut -d' ' -f2)
+fi
+
+LOGS="$STAGE/.logs"
+mkdir -p "$LOGS"
+# Container names, so an interrupted run can stop them: killing the `docker run` client leaves its
+# container running (and a second run would then build into the same /stage beside it).
+ctr_name() { printf 'novadeck-overlay-%s-%s' "$$" "$1"; }
+
+# The ccache every build shares is handed back to the host ONCE, after the last build, not by each
+# container on its way out: one that finished early would otherwise chown /ccache away from the
+# builder of one still compiling. Runs on any exit, failed builds and Ctrl-C included.
+handback_shared() {
+  [ "$USE_CCACHE" != 0 ] || return 0
+  docker run --rm --platform linux/arm64 -e HOSTUID="$(id -u)" -e HOSTGID="$(id -g)" \
+    -v "$CCACHE_HOST":/ccache "$DEVEL_REF" bash -c 'chown -R "$HOSTUID:$HOSTGID" /ccache' >&2 || true
+}
+
+# One package: its own fresh container, then its stamps. Runs in the background (a subshell), so it
+# touches nothing but its own files: /stage/<name>, its artifacts in /repo, .stamps/<name>.*.
+build_one() {
+  local name="$1" start=$SECONDS d f
   echo "[overlay] === build $name (isolated container) ===" >&2
-  # The artifacts of everything it needs (see needs: above). Built earlier in this loop or still
-  # fresh from a previous run; either way the stamp names them.
-  need_files=()
+  # The artifacts of everything it needs (see needs: above). Built earlier in this run (the
+  # scheduler starts it only after they succeed) or still fresh from a previous one; either way the
+  # stamp names them.
+  local need_files=()
   for d in $(needs_closure "$name"); do
-    [ -f "$STAMPS/$d.files" ] || { echo "[overlay] $name needs $d, which has no build in this tree" >&2; exit 1; }
+    [ -f "$STAMPS/$d.files" ] || { echo "[overlay] $name needs $d, which has no build in this tree" >&2; return 1; }
     while read -r f; do
       [ -n "$f" ] && need_files+=("$f")
     done < "$STAMPS/$d.files"
   done
   [ ${#need_files[@]} -eq 0 ] || echo "[overlay] $name: installing needed overlay artifacts: ${need_files[*]}" >&2
-  docker run --rm --platform linux/arm64 \
+  docker run --rm --name "$(ctr_name "$name")" --platform linux/arm64 \
     -e HOSTUID="$(id -u)" -e HOSTGID="$(id -g)" -e PKG="$name" -e USE_CCACHE="$USE_CCACHE" \
-    -e NEED_FILES="${need_files[*]}" \
+    -e NEED_FILES="${need_files[*]}" -e THREADS="$THREADS" \
     -v "$STAGE":/stage -v "$REPO_DIR":/repo "${CCACHE_MOUNT[@]}" "$DEVEL_REF" \
     bash -euo pipefail -c '
       useradd -m builder 2>/dev/null || true
+      # Hand /stage/<pkg> back to the host user on ANY exit: a failed build would otherwise leave it
+      # owned by builder, and the next run could not remove it. /ccache is not in this list: the
+      # host hands it back once, after every build is done (handback_shared).
+      trap "chown -R \"\$HOSTUID:\$HOSTGID\" \"/stage/\$PKG\" 2>/dev/null || true" EXIT
       printf "builder ALL=(ALL) NOPASSWD: ALL\n" > /etc/sudoers.d/builder
       chmod 0440 /etc/sudoers.d/builder
       pacman -Sy --noconfirm
@@ -462,8 +554,14 @@ for name in "${BUILD_NAMES[@]}"; do
           || { echo "[overlay] could not enable ccache in makepkg.conf BUILDENV" >&2; exit 1; }
         chown -R builder /ccache
         ccache_env=(CCACHE_DIR=/ccache CCACHE_MAXSIZE=20G)
-        sudo -u builder env "${ccache_env[@]}" ccache --zero-stats >/dev/null
+        # No --zero-stats: with builds side by side it would wipe another build`s numbers mid-run,
+        # so the stats printed at the end are the cache`s running totals.
       fi
+      # Parallel make (THREADS in the host script). A makepkg.conf.d drop-in rather than only the
+      # environment: makepkg reads its config after the environment, so a MAKEFLAGS set there would
+      # win. CMAKE_BUILD_PARALLEL_LEVEL is not a makepkg setting, so the environment carries it.
+      mkdir -p /etc/makepkg.conf.d
+      printf "MAKEFLAGS=\"-j%s -l%s\"\n" "$THREADS" "$THREADS" > /etc/makepkg.conf.d/zz-novadeck-jobs.conf
       # PKGDEST separates what makepkg PRODUCED from what it merely DOWNLOADED. Without it the
       # copy below is a glob over the build directory, which also matches source packages a
       # PKGBUILD fetches: packages/fex-emu assembles an Arch x86 sysroot in prepare() from pinned
@@ -472,39 +570,138 @@ for name in "${BUILD_NAMES[@]}"; do
       # packages. Inert while the root arrived pre-populated by `docker export` — those names were
       # already installed, so --needed skipped them — but a from-packages bootstrap (Phase 4c)
       # resolves them for real and picks the overlay glibc 2.43 over the snapshot`s 2.42.
+      # Only /stage/<pkg> goes to the builder: makepkg never writes /repo (root copies into it
+      # below), and chowning all of /repo here would race the host writing another package`s stamps
+      # under /repo/.stamps while builds run side by side.
       mkdir -p "/stage/$PKG/out"
-      chown -R builder "/stage/$PKG" /repo
+      chown -R builder "/stage/$PKG"
       echo "[overlay] makepkg in /stage/$PKG" >&2
       # Git sources clone over HTTP/1.1: this image`s git 2.53 sends its protocol-v2 POST over
       # HTTP/2 and GitHub answers 103 then 401 ("could not read Username") on every GitHub source.
       ( cd "/stage/$PKG" && sudo -u builder \
-          env PKGDEST="/stage/$PKG/out" "${ccache_env[@]}" \
+          env PKGDEST="/stage/$PKG/out" "${ccache_env[@]}" CMAKE_BUILD_PARALLEL_LEVEL="$THREADS" \
               GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.version GIT_CONFIG_VALUE_0=HTTP/1.1 \
           makepkg -sf --noconfirm --nocheck --skippgpcheck --noprogressbar )
-      cp "/stage/$PKG/out"/*.pkg.tar.zst /repo/
-      chown -R "$HOSTUID:$HOSTGID" "/stage/$PKG" /repo
+      for f in "/stage/$PKG/out"/*.pkg.tar.zst; do
+        cp "$f" /repo/
+        chown "$HOSTUID:$HOSTGID" "/repo/${f##*/}"
+      done
       if [ "$USE_CCACHE" != 0 ]; then
         sudo -u builder env "${ccache_env[@]}" ccache --show-stats >&2
-        chown -R "$HOSTUID:$HOSTGID" /ccache
       fi
-    ' >&2
+    '
 
   # Record this package's artifacts and purge any it produced last time but no longer does
   # (e.g. a pkgver/pkgrel bump renamed the file) so stale versions never linger in the repo.
   # Only after a SUCCESSFUL build do we write the stamp — a failed build (set -e) leaves the
   # old hash so the next run retries.
-  produced=("$STAGE/$name"/out/*.pkg.tar.zst)
-  new_basenames=(); for f in "${produced[@]}"; do new_basenames+=("$(basename "$f")"); done
+  local produced=("$STAGE/$name"/out/*.pkg.tar.zst) new_basenames=() old keep b
+  [ ${#produced[@]} -gt 0 ] || { echo "[overlay] $name: makepkg produced no package" >&2; return 1; }
+  for f in "${produced[@]}"; do new_basenames+=("$(basename "$f")"); done
   if [ -f "$STAMPS/$name.files" ]; then
     while read -r old; do
       [ -n "$old" ] || continue
       keep=0; for b in "${new_basenames[@]}"; do [ "$b" = "$old" ] && keep=1 && break; done
-      [ "$keep" = 0 ] && rm -f "$REPO_DIR/$old"
+      [ "$keep" = 0 ] && rm -f "${REPO_DIR:?}/${old:?}"
     done < "$STAMPS/$name.files"
   fi
   printf '%s\n' "${new_basenames[@]}" > "$STAMPS/$name.files"
   printf '%s\n' "${HASH[$name]}"      > "$STAMPS/$name.hash"
+  printf '%s\n' "$(( SECONDS - start ))" > "$STAMPS/$name.secs"
+}
+
+# The scheduler. A package starts when a slot is free and every package it needs that this run
+# builds has built; among those ready, longest first. Every build runs to the end even when another
+# fails, and a good build keeps its stamp, so the next run redoes only what failed — except a package
+# whose need failed, which is not started at all (it would install the stale artifact, or none).
+# Any failure still fails the run before the index step. One at a time, a build's output streams as
+# it always has; side by side it goes only to .logs/<name>.log (tail -f it to follow one), and a
+# failed build's last lines are printed here. Either way the log is kept.
+declare -A IN_RUN=() STATE=() RUNNING=()
+for name in "${BUILD_NAMES[@]}"; do IN_RUN["$name"]=1; done
+QUEUE=("${BUILD_NAMES[@]}")
+FAILED=()
+started_at=$SECONDS
+fmt_secs() { printf '%dh%02dm' $(( $1 / 3600 )) $(( $1 % 3600 / 60 )); }
+
+# Prints ready | wait | blocked:<need> for a queued package.
+readiness() {
+  local d
+  for d in $(needs_closure "$1"); do
+    [ -n "${IN_RUN[$d]:-}" ] || continue
+    case "${STATE[$d]:-}" in
+      built) ;;
+      failed) echo "blocked:$d"; return ;;
+      *) echo wait; return ;;
+    esac
+  done
+  echo ready
+}
+reap_one() {
+  local pid="" rc=0 name
+  wait -n -p pid || rc=$?
+  name="${RUNNING[$pid]}"; unset "RUNNING[$pid]"
+  if [ "$rc" -eq 0 ]; then
+    STATE["$name"]=built
+    echo "[overlay] === $name: built in $(fmt_secs "$(cat "$STAMPS/$name.secs")") (${#RUNNING[@]} still running) ===" >&2
+  else
+    STATE["$name"]=failed; FAILED+=("$name")
+    if [ "$JOBS" -eq 1 ]; then
+      echo "[overlay] === $name: FAILED (exit $rc) ===" >&2
+    else
+      echo "[overlay] === $name: FAILED (exit $rc); last lines of ${LOGS#"$ROOT"/}/$name.log: ===" >&2
+      tail -n 40 "$LOGS/$name.log" | sed "s/^/[$name] /" >&2
+    fi
+  fi
+}
+# Start the first ready package in QUEUE; drop any whose need failed. Returns 1 if none started.
+start_next() {
+  local i name r
+  for i in "${!QUEUE[@]}"; do
+    name="${QUEUE[$i]}"
+    r="$(readiness "$name")"
+    case "$r" in
+      blocked:*)
+        unset "QUEUE[$i]"; STATE["$name"]=failed; FAILED+=("$name")
+        echo "[overlay] === $name: NOT BUILT, it needs ${r#blocked:}, which failed ===" >&2 ;;
+      ready)
+        unset "QUEUE[$i]"
+        if [ "$JOBS" -eq 1 ]; then
+          ( build_one "$name" 2>&1 | tee "$LOGS/$name.log" >&2 ) &
+        else
+          echo "[overlay] === start $name (est. $(fmt_secs "$(est_secs "$name")"), log: ${LOGS#"$ROOT"/}/$name.log) ===" >&2
+          build_one "$name" > "$LOGS/$name.log" 2>&1 &
+        fi
+        RUNNING[$!]="$name"
+        return 0 ;;
+    esac
+  done
+  return 1
+}
+if [ ${#BUILD_NAMES[@]} -gt 0 ]; then
+  trap handback_shared EXIT
+  trap 'kill $(jobs -p) 2>/dev/null
+        for n in "${RUNNING[@]}"; do docker rm -f "$(ctr_name "$n")" >/dev/null 2>&1 || true; done
+        exit 130' INT TERM
+fi
+while [ ${#QUEUE[@]} -gt 0 ] || [ ${#RUNNING[@]} -gt 0 ]; do
+  if [ ${#RUNNING[@]} -lt "$JOBS" ] && [ ${#QUEUE[@]} -gt 0 ] && start_next; then continue; fi
+  # Nothing could start. With nothing running either, every queued package waits on one that never
+  # will build; the topological check above makes that impossible, so say so rather than spin.
+  if [ ${#RUNNING[@]} -eq 0 ]; then
+    [ ${#QUEUE[@]} -eq 0 ] && break
+    echo "[overlay] scheduler stuck: ${QUEUE[*]} wait on packages that are not building" >&2
+    exit 1
+  fi
+  reap_one
 done
+if [ ${#BUILD_NAMES[@]} -gt 0 ]; then
+  echo "[overlay] builds done in $(fmt_secs $(( SECONDS - started_at ))): $(( ${#BUILD_NAMES[@]} - ${#FAILED[@]} )) built, ${#FAILED[@]} failed" >&2
+fi
+if [ ${#FAILED[@]} -gt 0 ]; then
+  echo "[overlay] FAILED: ${FAILED[*]}. Not indexing the repo; their old stamps stay, so the next run retries them" >&2
+  exit 1
+fi
 
 # Re-index the repo db from ALL present artifacts (repo-add is an arm64 tool). Rebuild it from
 # scratch each time so entries for purged/renamed packages never linger. Hand the artifacts back

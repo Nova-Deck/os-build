@@ -1,0 +1,117 @@
+From: spycat88 <spycat88@users.noreply.github.com>
+Subject: [PATCH] arm64: dts: qcom: sm8250: enable GPU ACD
+
+Give every A650 OPP the adaptive clock distribution level of the stock
+kona tables (0x802b5ffd from 525 MHz up, 0xa02b5ffd below) and the GMU
+its AOSS QMP handle, so a6xx_gmu_acd_probe() tells AOSS that ACD is on
+and the GMU gets the ACD table at HFI start. Without qcom,qmp the probe
+refuses ACD levels and the GPU does not come up.
+
+The levels match the Pocket Max's stock KGSL power levels in every
+speed bin, where bin 0 runs 0x802b5ffd up to 800 MHz, so the overclock
+steps of 1120 (650-750 MHz) sit inside the range stock uses that value
+for.
+
+msm.disable_acd=1 on the command line turns it off again.
+---
+diff --git a/arch/arm64/boot/dts/qcom/sm8250.dtsi b/arch/arm64/boot/dts/qcom/sm8250.dtsi
+index 0d2737c75..206c5986c 100644
+--- a/arch/arm64/boot/dts/qcom/sm8250.dtsi
++++ b/arch/arm64/boot/dts/qcom/sm8250.dtsi
+@@ -2989,6 +2989,7 @@ opp-750000000 {
+ 					opp-hz = /bits/ 64 <750000000>;
+ 					opp-level = <RPMH_REGULATOR_LEVEL_TURBO_L1>;
+ 					opp-supported-hw = <0xb>;
++					qcom,opp-acd-level = <0x802b5ffd>;
+ 					opp-peak-kBps = <8171875>;
+ 				};
+ 
+@@ -2996,6 +2997,7 @@ opp-725000000 {
+ 					opp-hz = /bits/ 64 <725000000>;
+ 					opp-level = <RPMH_REGULATOR_LEVEL_TURBO_L1>;
+ 					opp-supported-hw = <0xb>;
++					qcom,opp-acd-level = <0x802b5ffd>;
+ 					opp-peak-kBps = <8171875>;
+ 				};
+ 
+@@ -3003,6 +3005,7 @@ opp-700000000 {
+ 					opp-hz = /bits/ 64 <700000000>;
+ 					opp-level = <RPMH_REGULATOR_LEVEL_TURBO>;
+ 					opp-supported-hw = <0xb>;
++					qcom,opp-acd-level = <0x802b5ffd>;
+ 					opp-peak-kBps = <8171875>;
+ 				};
+ 
+@@ -3010,6 +3013,7 @@ opp-670000000 {
+ 					opp-hz = /bits/ 64 <670000000>;
+ 					opp-level = <RPMH_REGULATOR_LEVEL_NOM_L1>;
+ 					opp-supported-hw = <0xb>;
++					qcom,opp-acd-level = <0x802b5ffd>;
+ 					opp-peak-kBps = <8171875>;
+ 				};
+ 
+@@ -3017,6 +3021,7 @@ opp-650000000 {
+ 					opp-hz = /bits/ 64 <650000000>;
+ 					opp-level = <RPMH_REGULATOR_LEVEL_NOM_L1>;
+ 					opp-supported-hw = <0xb>;
++					qcom,opp-acd-level = <0x802b5ffd>;
+ 					opp-peak-kBps = <8171875>;
+ 				};
+ 
+@@ -3024,6 +3029,7 @@ opp-587000000 {
+ 					opp-hz = /bits/ 64 <587000000>;
+ 					opp-level = <RPMH_REGULATOR_LEVEL_NOM>;
+ 					opp-supported-hw = <0xb>;
++					qcom,opp-acd-level = <0x802b5ffd>;
+ 					opp-peak-kBps = <8171875>;
+ 				};
+ 
+@@ -3031,6 +3037,7 @@ opp-525000000 {
+ 					opp-hz = /bits/ 64 <525000000>;
+ 					opp-level = <RPMH_REGULATOR_LEVEL_SVS_L2>;
+ 					opp-supported-hw = <0xf>;
++					qcom,opp-acd-level = <0x802b5ffd>;
+ 					opp-peak-kBps = <6074218>;
+ 				};
+ 
+@@ -3038,6 +3045,7 @@ opp-490000000 {
+ 					opp-hz = /bits/ 64 <490000000>;
+ 					opp-level = <RPMH_REGULATOR_LEVEL_SVS_L1>;
+ 					opp-supported-hw = <0xf>;
++					qcom,opp-acd-level = <0xa02b5ffd>;
+ 					opp-peak-kBps = <6074218>;
+ 				};
+ 
+@@ -3045,6 +3053,7 @@ opp-441600000 {
+ 					opp-hz = /bits/ 64 <441600000>;
+ 					opp-level = <RPMH_REGULATOR_LEVEL_SVS_L0>;
+ 					opp-supported-hw = <0xf>;
++					qcom,opp-acd-level = <0xa02b5ffd>;
+ 					opp-peak-kBps = <6074218>;
+ 				};
+ 
+@@ -3052,6 +3061,7 @@ opp-400000000 {
+ 					opp-hz = /bits/ 64 <400000000>;
+ 					opp-level = <RPMH_REGULATOR_LEVEL_SVS>;
+ 					opp-supported-hw = <0xf>;
++					qcom,opp-acd-level = <0xa02b5ffd>;
+ 					opp-peak-kBps = <3972656>;
+ 				};
+ 
+@@ -3059,6 +3069,7 @@ opp-305000000 {
+ 					opp-hz = /bits/ 64 <305000000>;
+ 					opp-level = <RPMH_REGULATOR_LEVEL_LOW_SVS>;
+ 					opp-supported-hw = <0xf>;
++					qcom,opp-acd-level = <0xa02b5ffd>;
+ 					opp-peak-kBps = <1761718>;
+ 				};
+ 			};
+@@ -3090,6 +3101,8 @@ gmu: gmu@3d6a000 {
+ 
+ 			iommus = <&adreno_smmu 5 0x400>;
+ 
++			qcom,qmp = <&aoss_qmp>;
++
+ 			operating-points-v2 = <&gmu_opp_table>;
+ 
+ 			status = "disabled";

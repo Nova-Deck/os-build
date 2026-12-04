@@ -37,6 +37,50 @@
 		enable-active-high;
 	};
 
+	/*
+	 * The lower panel's ST7703 IOVCC rail is switched by an expander
+	 * GPIO; the mainline panel driver models it as a plain iovcc supply,
+	 * so wrap the enable line in a fixed regulator. Level is the ST7703
+	 * IOVCC nominal and wants confirming against the board.
+	 */
+	vreg_panel1_iovcc: regulator-panel1-iovcc {
+		compatible = "regulator-fixed";
+		regulator-name = "panel1-iovcc";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&tca6408 0 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&tca6424_vcc>;
+	};
+
+	/*
+	 * The ST7703 needs VDD and the 1.8 V/3.3 V rail enables before it
+	 * leaves reset; nothing else consumes them on this board.
+	 */
+	vreg_panel1_vdd: regulator-panel1-vdd {
+		compatible = "regulator-fixed";
+		regulator-name = "panel1-vdd";
+		regulator-min-microvolt = <1200000>;
+		regulator-max-microvolt = <1200000>;
+		vin-supply = <&vreg_l11b_1p2>;
+		regulator-always-on;
+	};
+
+	vreg_panel1_1v8: regulator-panel1-1v8 {
+		compatible = "regulator-fixed";
+		regulator-name = "panel1-1v8";
+		gpio = <&tlmm 41 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-always-on;
+	};
+
+	vreg_panel1_3v3: regulator-panel1-3v3 {
+		compatible = "regulator-fixed";
+		regulator-name = "panel1-3v3";
+		gpio = <&tlmm 42 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-always-on;
+	};
 };
 
 &tlmm {
@@ -137,6 +181,12 @@
 			regulator-max-microvolt = <5200000>;
 			regulator-active-discharge = <1>;
 			regulator-boot-on;
+			/*
+			 * The mainline ST7703 driver takes only vcc + iovcc, so
+			 * nothing consumes this rail and the regulator core would
+			 * switch it off at late cleanup.
+			 */
+			regulator-always-on;
 			enable-gpios = <&tlmm 153 GPIO_ACTIVE_HIGH>;
 		};
 	};
@@ -233,14 +283,13 @@
 	status = "okay";
 
 	panel@0 {
-		compatible = "ayaneo,pocket-ds-secondary-panel";
+		compatible = "ayaneo,pocket-ds-lower-panel";
 		reg = <0>;
 		pinctrl-0 = <&sde_dsi1_active>;
 		pinctrl-1 = <&sde_dsi1_suspend>;
 		pinctrl-names = "default", "sleep";
-		avdd-supply = <&sgm3804_pos>;
-		avee-supply = <&sgm3804_neg>;
-		enable-gpio = <&tca6408 0 GPIO_ACTIVE_HIGH>;
+		vcc-supply = <&sgm3804_pos>;
+		iovcc-supply = <&vreg_panel1_iovcc>;
 		reset-gpios = <&tca6408 2 GPIO_ACTIVE_LOW>;
 		rotation = <270>;
 		backlight = <&backlight>;

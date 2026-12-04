@@ -109,6 +109,7 @@ Then (2026-11-30, iris gen2 holds an early capture until the first sequence, in 
 Then (2026-11-30, 7.3.7 bump: stable took `1027` whole and, as `54e89fab723d`, the fix `0881` made): 2 `mainline`, 47 `posted`, 41 `novadeck`, 165 `community` = 255.
 Then (2026-12-01, one stick and trigger calibration for the MCU gamepads, joypad-cal `0742`, folded into `0745` `0750` `0755`): 2 `mainline`, 47 `posted`, 41 `novadeck`, 166 `community` = 256.
 Then (2026-12-03, SM8250 GPU ACD `1124`): 2 `mainline`, 47 `posted`, 41 `novadeck`, 167 `community` = 257.
+Then (2026-12-04, Pocket DS lower panel on mainline `panel-sitronix-st7703`: `0515` dropped, its Kconfig/Makefile neighbour `0545` regenerated; SY7758 optional enable GPIO `0615`, ROCKNIX PR #3718): 2 `mainline`, 47 `posted`, 41 `novadeck`, 167 `community` = 257.
 The 7.3 bump deleted every `mainline` row (`0230 0620 0800 1080 1155`), the two `posted` ones
 that landed (`0275 1170`), and `0810`/`0825` with the old `0820`, whose jobs mainline's
 `ayaneo,pocket-s2-sndcard` and per-DAI MI2S clocks now do; `0820` is reused for the sm8750
@@ -199,7 +200,6 @@ taken for issue #122 — see the `0780`–`0796` rows.
 | `0490` | posted | Jianfeng Liu v2 `<20250925040530.20731-1-liujianfeng1994@gmail.com>`. NAKed by Dmitry Baryshkov on design; he points to `b54a38af7138` (in 7.1, already in our tree) as the real fix. | now, if DP audio works without it on SM8550/SM8650 |
 | `0505` | novadeck | Also ROCKNIX SM8550 `0051`. Driver-generator output, FIXME authorship. | never |
 | `0510` | novadeck | Also ROCKNIX SM8550 `0052`. Same as `0505`. | never |
-| `0515` | community | ROCKNIX. Superseded by mainline `4c0fe6422f3a` (st7703, `ayaneo,pocket-ds-lower-panel`). | v7.3 — change the DT compatible |
 | `0520` | posted | Xilin Wu "AYN Odin 2 support" v1 04/10 `<20240424-ayn-odin2-initial-v1-4-e0aa05c991fd@gmail.com>`. v2 never sent. | never, unless mainline `panel-synaptics-tddi` can take TD4328 |
 | `0525` | community | Teguh Sobirin via ROCKNIX `0056`. Never posted. | never |
 | `0530` | community | Teguh Sobirin via ROCKNIX `0057`, plus our levels/linear scale, plus gennro's no-backlight-DSI-while-off fix (Kettle Linux `1386`, adapted to our levels map; drops `.get_brightness`). Since 7.3 a delta on mainline's own `f747473a838e` (same file, per-board compatibles, no Mangmi/EVO): `.c` only, the Kconfig/Makefile entries are mainline's; the file it produces is byte-identical to the 7.2 stack's. Fix pending upstream: Aaron Kling "Fix picture parameter set". | when mainline's driver carries the levels table, the Mangmi desc and the multi-mode init |
@@ -215,6 +215,7 @@ taken for issue #122 — see the `0780`–`0796` rows.
 | `0560` | community | Teguh Sobirin, RetroidPocket/linux `9bfe85be2179` (binding) + `32d07e207d8c` (driver), squashed; command-mode Nova and Duo-bottom panels. Replaced the ROCKNIX `0105` video-mode driver. Needs `0392`. Never posted. | never |
 | `0580` | community | Philippe Simons, ROCKNIX SM8250 `0064`, driver body unchanged: the MANGMI Air Y Pro's landscape 1280x960 video-mode panel. Kconfig/Makefile hunks re-rolled alphabetically onto this tree. Never posted. | never |
 | `0610` | community | Teguh Sobirin via ROCKNIX `0058`. Never posted. | never |
+| `0615` | community | zhangwei, ROCKNIX distribution PR #3718 `1062` (unmerged at the port), body identical. Mainline's SY7758 driver requires an enable GPIO; the Pocket DS describes none (its enable pin is always on), so the backlight never probed and the lower panel deferred forever. Optional GPIO; boards that describe one are unchanged. | when upstreamed |
 | `0630` | community | ROCKNIX SM8750 `0056`. The AW99706 driver itself is upstream in 7.2.11 and ROCKNIX's `0055` fixes are already in; this one (enable HWEN before the chip-id read) is not. | when upstreamed |
 | `0635` | community | ROCKNIX SM8750 `0057`: the KONKR Pocket FIT Elite's cfg7 wiring for AW99706. | never |
 | `0650` | community | Teguh Sobirin via ROCKNIX `0033`. Never posted. | never |

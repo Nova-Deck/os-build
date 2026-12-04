@@ -11,12 +11,12 @@ Subject: [PATCH] gpu:drm:panel:add pocket fit panel
  create mode 100644 drivers/gpu/drm/panel/panel-ar14-144hz.c
 
 diff --git a/drivers/gpu/drm/panel/Kconfig b/drivers/gpu/drm/panel/Kconfig
-index e82fa86..767c319 100644
+index 21de507a3..7d9c955ea 100644
 --- a/drivers/gpu/drm/panel/Kconfig
 +++ b/drivers/gpu/drm/panel/Kconfig
-@@ -57,6 +57,22 @@ config DRM_PANEL_AR11_5INCH
-          Say Y here if you want to enable support for Ayaneo Pocket DS
-          1024x768Panel.
+@@ -47,6 +47,22 @@ config DRM_PANEL_AR02_3INCH
+ 	  Say Y here if you want to enable support for Ayaneo Pocket DMG
+ 	  1080x1240 60hz Panel.
  
 +config DRM_PANEL_AR14
 +	tristate "Ayaneo Pocket FIT panel driver"
@@ -38,20 +38,20 @@ index e82fa86..767c319 100644
  	tristate "ARM Versatile panel driver"
  	depends on OF
 diff --git a/drivers/gpu/drm/panel/Makefile b/drivers/gpu/drm/panel/Makefile
-index 5daa67a..9472a29 100644
+index e7af312f3..08dd0b2c3 100644
 --- a/drivers/gpu/drm/panel/Makefile
 +++ b/drivers/gpu/drm/panel/Makefile
-@@ -4,6 +4,7 @@ obj-$(CONFIG_DRM_PANEL_ANBERNIC_TD4310) += panel-anbernic-td4310.o
+@@ -3,6 +3,7 @@ obj-$(CONFIG_DRM_PANEL_ABT_Y030XX067A) += panel-abt-y030xx067a.o
+ obj-$(CONFIG_DRM_PANEL_ANBERNIC_TD4310) += panel-anbernic-td4310.o
  obj-$(CONFIG_DRM_PANEL_AR06_4INCH) += panel-ar06-4inch.o
  obj-$(CONFIG_DRM_PANEL_AR02_3INCH) += panel-ar02-3inch.o
- obj-$(CONFIG_DRM_PANEL_AR11_5INCH) += panel-ar11-5inch.o
 +obj-$(CONFIG_DRM_PANEL_AR14) += panel-ar14-144hz.o
  obj-$(CONFIG_DRM_PANEL_ARM_VERSATILE) += panel-arm-versatile.o
  obj-$(CONFIG_DRM_PANEL_ASUS_Z00T_TM5P5_NT35596) += panel-asus-z00t-tm5p5-n35596.o
  obj-$(CONFIG_DRM_PANEL_AUO_A030JTN01) += panel-auo-a030jtn01.o
 diff --git a/drivers/gpu/drm/panel/panel-ar14-144hz.c b/drivers/gpu/drm/panel/panel-ar14-144hz.c
 new file mode 100644
-index 0000000..98db0cc
+index 000000000..98db0cc89
 --- /dev/null
 +++ b/drivers/gpu/drm/panel/panel-ar14-144hz.c
 @@ -0,0 +1,551 @@

@@ -58,15 +58,6 @@ in the PKGBUILD's `prepare()`.
 
   **HW check owed:** none of our boards has been measured with or without it.
 
-- **0007-freedreno-a6xx-demote-ubwc-images-that-shaders-write.patch** — sunshineinabox
-  (2026-11-24), retroforge `0023` (f37f680), not posted upstream, body identical. Before a7xx
-  (no `supports_uav_ubwc`), shader stores into a UBWC image are many times slower than into a
-  tiled one. Turnip never compresses storage images on those GPUs; freedreno kept UBWC unless the
-  shader declared the image coherent or volatile. Now an image a shader writes is demoted once, at
-  its first bind for writes. GL only, and on our boards the A650 (SM8250) only: A740, A750 and A830
-  have `supports_uav_ubwc` and are untouched. Their case, on an A610: Unity's MSVO pass writes
-  R16F atlases, 12.1 -> 2.0 ms for that dispatch, Megabonk +20% in game.
-
 - **0008-tu-enable-8-bit-storage-on-a6xx-gen3.patch** — sunshineinabox (2026-09-27), retroforge
   `0026` (cb95fda), body identical. Upstream turned down the one-line version (mesa!45995: a6xx
   cannot address one descriptor at 8, 16 and 32 bits); this one is not posted. a6xx gen3 has no
@@ -126,9 +117,9 @@ in the PKGBUILD's `prepare()`.
   **Synthetic checks** (`tools/mesa-synth`, Pocket Max, 2026-11-29), the installed driver against a
   baseline built from 0003-0006 only. For the compile times both sides are built with the same flags,
   with the session frozen, two interleaved rounds that agree within 1%:
-  - 0007: five formats (rgba8, rgba16f, r32f, r32ui, rgba8ui), exact on both through render ->
-    imageStore -> FBO read, FBO draw, texelFetch, second store. A 1024x1024x16 RGBA16F array store
-    takes 14.4 ms on the baseline and 4.9 ms patched.
+  - 0007 (since dropped, see Dropped): five formats (rgba8, rgba16f, r32f, r32ui, rgba8ui), exact
+    on both through render -> imageStore -> FBO read, FBO draw, texelFetch, second store. A
+    1024x1024x16 RGBA16F array store takes 14.4 ms on the baseline and 4.9 ms patched.
   - 0008: the baseline exposes no `storageBuffer8BitAccess`. Patched, 8-bit arithmetic, scattered
     byte stores, every-third-byte stores and a std430 struct with 8-bit members are exact.
     `uniformAndStorageBuffer8BitAccess` and `storagePushConstant8` stay off.
@@ -186,6 +177,17 @@ in the PKGBUILD's `prepare()`.
   earlier draw's smaller size.
 
 ## Dropped
+
+- **0007-freedreno-a6xx-demote-ubwc-images-that-shaders-write.patch** — dropped 2026-12-05.
+  sunshineinabox (2026-11-24), retroforge `0023` (f37f680), never posted upstream. Before a7xx
+  (no `supports_uav_ubwc`) it demoted a UBWC image to tiled at its first bind for shader writes,
+  for Unity's MSVO pass on an A610 (12.1 -> 2.0 ms for that dispatch, Megabonk +20%). On the
+  Pocket Max (A650) it hangs the whole SoC in the native Linux Megabonk: RPMh requests time out,
+  then the board resets from below Linux, with no GPU fault or hangcheck logged. Three runs with
+  it reset at 1.8, 4.5 and 11.7 min; the same driver without it ran 33 min and quit cleanly
+  (`FD_MESA_DEBUG=noubwc` and zink also held). The Windows build on Proton (Turnip) never hit it.
+  The synthetic image-store checks (under 0009-0011 above) passed with it: the hang needs the
+  game's workload.
 
 - **0001-add-a830-chip-id.patch** — dropped at the 26.3.0 bump. It registered extra Adreno 830
   (SM8750) `chip_id`s in `src/freedreno/common/freedreno_devices.py`: the msm `0xffff44050001`

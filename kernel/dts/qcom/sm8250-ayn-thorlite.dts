@@ -277,6 +277,22 @@
 		enable-active-high;
 	};
 
+	typec_sbu_mux: usb-c-sbu-mux {
+		compatible = "gpio-sbu-mux";
+
+		select-gpios = <&tlmm 8 GPIO_ACTIVE_HIGH>;
+		enable-gpios = <&tlmm 9 GPIO_ACTIVE_LOW>;
+
+		mode-switch;
+		orientation-switch;
+
+		port {
+			sbu_mux_usb_con: endpoint {
+				remote-endpoint = <&pm8150b_typec_sbu>;
+			};
+		};
+	};
+
 	vph_pwr: vph-pwr-regulator {
 		compatible = "regulator-fixed";
 		regulator-name = "vph_pwr";
@@ -1188,66 +1204,65 @@
 	qcom,actuator-type = <HAP_TYPE_ERM>;
 };
 
-//&pm8150b_typec {
-//	status = "okay";
-//
-//	vdd-pdphy-supply = <&vreg_l2a_3p1>;
-//
-//	connector {
-//		compatible = "usb-c-connector";
-//
-//		power-role = "dual";
-//		data-role = "dual";
-//		try-power-role = "sink";
-//		self-powered;
-//
-//		source-pdos = <PDO_FIXED(5000, 3000,
-//					 PDO_FIXED_DUAL_ROLE |
-//					 PDO_FIXED_USB_COMM |
-//					 PDO_FIXED_DATA_SWAP)>;
-//
-//		sink-pdos = <PDO_FIXED(5000, 3000,
-//					 PDO_FIXED_DUAL_ROLE |
-//					 PDO_FIXED_USB_COMM |
-//					 PDO_FIXED_DATA_SWAP)>;
-//
-//		op-sink-microwatt = <15000000>;
-//
-//		altmodes {
-//			displayport {
-//				svid = /bits/ 16 <0xff01>;
-//				vdo = <0x00001c46>;
-//			};
-//		};
-//
-//		ports {
-//			#address-cells = <1>;
-//			#size-cells = <0>;
-//
-//			port@0 {
-//				reg = <0>;
-//				pm8150b_hs_in: endpoint {
-//					remote-endpoint = <&usb_1_dwc3_hs_out>;
-//				};
-//			};
-//
-//			port@1 {
-//				reg = <1>;
-//				pm8150b_typec_mux_in: endpoint {
-//					remote-endpoint = <&redriver_usb_con_ss>;
-//				};
-//			};
-//
-//			port@2 {
-//				reg = <2>;
-//
-//				pm8150b_typec_sbu_out: endpoint {
-//					remote-endpoint = <&redriver_usb_con_sbu>;
-//				};
-//			};
-//		};
-//	};
-//};
+/*
+ * Type-C as the Android tree wires it: no redriver (its redriver@1c is disabled there) and the SBU
+ * lines switched by GPIOs (qcom,dp-gpio-aux-switch, aux-sel tlmm 8, aux-en tlmm 9), the same scheme
+ * as the Pocket Max. No DisplayPort altmode: &mdss_dp is disabled on this board.
+ */
+&pm8150b_typec {
+	status = "okay";
+
+	vdd-pdphy-supply = <&vreg_l2a_3p1>;
+
+	connector {
+		compatible = "usb-c-connector";
+
+		power-role = "dual";
+		data-role = "dual";
+		try-power-role = "sink";
+		self-powered;
+
+		vbus-supply = <&pm8150b_vbus>;
+
+		source-pdos = <PDO_FIXED(5000, 3000,
+					 PDO_FIXED_DUAL_ROLE |
+					 PDO_FIXED_USB_COMM |
+					 PDO_FIXED_DATA_SWAP)>;
+
+		sink-pdos = <PDO_FIXED(5000, 3000,
+					 PDO_FIXED_DUAL_ROLE |
+					 PDO_FIXED_USB_COMM |
+					 PDO_FIXED_DATA_SWAP)>;
+
+		op-sink-microwatt = <15000000>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				pm8150b_hs_in: endpoint {
+					remote-endpoint = <&usb_1_dwc3_hs_out>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+				pm8150b_typec_mux_in: endpoint {
+					remote-endpoint = <&usb_1_qmpphy_out>;
+				};
+			};
+
+			port@2 {
+				reg = <2>;
+				pm8150b_typec_sbu: endpoint {
+					remote-endpoint = <&sbu_mux_usb_con>;
+				};
+			};
+		};
+	};
+};
 
 &pm8150b_vbus {
 	regulator-min-microamp = <500000>;
@@ -1840,9 +1855,9 @@
 	usb-role-switch;
 };
 
-//&usb_1_dwc3_hs_out {
-//	remote-endpoint = <&pm8150b_hs_in>;
-//};
+&usb_1_dwc3_hs_out {
+	remote-endpoint = <&pm8150b_hs_in>;
+};
 
 &usb_1_hsphy {
 	status = "okay";
@@ -1863,9 +1878,9 @@
 	remote-endpoint = <&mdss_dp_out>;
 };
 
-//&usb_1_qmpphy_out {
-//	remote-endpoint = <&redriver_phy_con_ss>;
-//};
+&usb_1_qmpphy_out {
+	remote-endpoint = <&pm8150b_typec_mux_in>;
+};
 
 /* Video decode — bound by qcom-iris.ko despite the label; see sm8250-retroidpocket-common.dtsi.
  *

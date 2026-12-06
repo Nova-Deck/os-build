@@ -19,12 +19,12 @@
 # Steam, CEF, its Remote Play and recording. Only clients that set LIBVA_DRIVER_NAME=qcom load it.
 # A system-wide default is a separate, A/B'd decision.
 #
-# Version: master 0980a1d, one commit past v1.1.1: the rename to qcom_drv_video.so, which is what
-# makes LIBVA_DRIVER_NAME=qcom work.
+# Version: tag v1.2.0 (38b59e5). It keeps the qcom_drv_video.so name that makes
+# LIBVA_DRIVER_NAME=qcom work, and only offers HEVC Main10 encode where iris lists P010 input.
 
 pkgname=qcom-va-driver
-_commit=0980a1decf26d34c9aa71cd0a4a0d25703a7a17f
-pkgver=1.1.1.r1.g0980a1d
+_commit=38b59e5ed90dc64520ac550f05f6230e48d9f441
+pkgver=1.2.0
 pkgrel=1
 pkgdesc='VA-API driver for the Qualcomm iris V4L2 decoder and H.264/HEVC encoder'
 arch=('aarch64')
@@ -33,7 +33,7 @@ license=('MIT')
 depends=('glibc' 'gcc-libs' 'libva' 'libdrm' 'mesa' 'libglvnd')
 makedepends=('meson' 'ninja')
 source=("${pkgname}-${_commit}.tar.gz::${url}/archive/${_commit}.tar.gz")
-sha256sums=('ad1123de8e5af73e5534a5275ded6281fab485768fdd83c10c69eba6ef1c344d')
+sha256sums=('4d41db75958ef89bec9ecad6e75f6934d36936d78d813879d0d273e0e4c5c8ce')
 
 prepare() {
   cd "${pkgname}-${_commit}"

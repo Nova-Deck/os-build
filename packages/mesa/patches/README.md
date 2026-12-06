@@ -176,6 +176,46 @@ in the PKGBUILD's `prepare()`.
   no outputs (Turnip computes a subdraw of 0 there) gets `0x4040` back, so it doesn't inherit an
   earlier draw's smaller size.
 
+- **0017-tu-a8xx-reset-lrz-cntl-after-lrz-flush.patch** — Gustash, Droid-Deck/Drivers
+  `patches/lrz/0001-tu-a8xx-lrz-reset-cntl-after-flush.patch` (at b3b8cd7), via armada stable `0020`
+  and Turnip PR #1033 (merged 2026-12-06), never posted upstream, body identical; header and
+  description added there. A workaround with no confirmed root cause: on A830 a later render pass
+  can hang the GPU (`hangcheck`, `gpu lockup rb 2`), and `TU_DEBUG=nolrz` avoids it. This writes an
+  all-default `LRZ_CNTL` after the LRZ flush in `tu_lrz_tiling_end()`, so no LRZ state from the
+  finished pass carries over. Reported case: Persona 3 Reload hangs on save load
+  (`vkd3d_queue` is the offending task). Their test on an Odin 3: 38 map trips with no hang, where
+  the build without it hung twice in 26. A8xx only.
+
+  Not reproduced here (2026-12-06, Odin 3, `tools/mesa-synth` `lrz`): 5000 seeded iterations per
+  driver, default and `TU_DEBUG=gmem`, of fast-cleared and LOADed depth passes (D32, D16, direction
+  and writes switched mid-pass, partial render areas) followed by colour-only passes, empty passes,
+  compute, depth-image clears and copies. The state this resets is reached constantly (direction
+  tracking is on in most passes per `TU_DEBUG=perf`), yet the baseline without `0017` rendered every
+  iteration exactly with no hangcheck or GPU fault, as did the build with it. So that state alone
+  does not hang an A830; whatever else P3R does is still unknown. Kept on the report above.
+
+- **0018-tu-skip-flush-invalidate-of-host-coherent-memory.patch** — Dmitry Fuks, armada PR #1028
+  (merged 2026-12-06), never posted upstream, body identical. `vkFlushMappedMemoryRanges` and
+  `vkInvalidateMappedMemoryRanges` walk every cache line of each range (`dc cvac`/`dc civac`) even
+  when the memory is `HOST_COHERENT`, which the spec says needs no maintenance. This skips any BO
+  without `cached_non_coherent`. In 26.3.1 that flag is set in `tu_bo_init` for `HOST_CACHED`
+  without `HOST_COHERENT`, and in `tu_bo_init_dmabuf` for every imported dma-buf, so everything
+  skipped is either uncached write-combined or hardware-coherent (`MSM_BO_CACHED_COHERENT`).
+  DOOM (2016, Vulkan) flushes five whole 64 MiB cached-coherent allocations every frame; on the
+  Odin 3 that loop took about 5 ms each, one core on the critical path, and held the game around
+  15-20 fps. Their report: about 16 to 60 fps with this. All GPUs; mesa main still walks the range.
+
+  Measured 2026-12-06 on the Odin 3 (A830) with `tools/mesa-synth` `coherent`, ms per 64 MiB,
+  median of 9, flush / invalidate: uncached coherent 5.20 / 5.17 before, 0.000 / 0.000 after;
+  cached coherent (DOOM's type) 5.17 / 5.20 before, 0.000 / 0.000 after; cached non-coherent
+  5.26 / 5.28 before, 5.24 / 5.16 after (still maintained, as it must be). Data checks exact on
+  every type with both drivers. The stale-cache control found nothing stale on that type even
+  without maintenance, so the unchanged 5.2 ms, not the data check, is what shows it still runs.
+  Pocket Max (A650), same day: coherent types 1.9-2.2 ms before, 0.001 after; cached non-coherent
+  1.88 / 1.78 before, 1.90 / 1.91 after. There the control IS sensitive (with the maintenance left
+  out, ~137k of 262k words lost CPU->GPU and 23k-175k stale GPU->CPU), and both drivers are exact
+  with it, so 0018 provably keeps the maintenance non-coherent memory needs.
+
 ## Dropped
 
 - **0007-freedreno-a6xx-demote-ubwc-images-that-shaders-write.patch** — dropped 2026-12-05.

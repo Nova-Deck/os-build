@@ -54,20 +54,26 @@
 # fix 0881 made, as Michael McAllister's 54e89fab723d. Both deleted. 0882 stays. WCN7850 RX
 # descriptor reads and the AMU errata on A715/A720 are the legs. Read the 7.3.7 section below.
 # HW GATE OWED.
-version:    7.3.7
-url:        https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.7.tar.xz
-sha256:     c4cbb90c12f90d59e49320b9ab0b5e7b7de0c15dd56ede5bc0c81ba16b30e59d
-git_tag:    v7.3.7
-git_commit: c75c928bb4af01748aa107d9fb254e7ac79c49a9
+# RE-PINNED 2026-12-06 (7.3.8, 742 commits, issue #169). Stable took three of ours, all whole:
+# 0271 (Rob Clark's four VM_BIND fixes), 0282 (a8xx GMEM_BASE) and 1057, which stable now does as
+# its own revert of the qmp-pcie skip-reset. All deleted. UFS runtime-PM error paths, qcom audio
+# (audioreach S24_LE, the SoundWire IRQ across runtime PM, the aw88166 RE backup) are the legs.
+# Read the 7.3.8 section below. HW-PASSED on Odin 3 and Pocket S2 (dev card, 2026-12-06); the Pocket
+# Max booted clean, its sound result is owed.
+version:    7.3.8
+url:        https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.8.tar.xz
+sha256:     92e118f37ec9971bb20f91144cc5907fac4af7899f60109681ce2462e0e22eec
+git_tag:    v7.3.8
+git_commit: 5c986616994475d0e5f56f22dfddd2fadcd2c07b
 
 # The sha256 above is the one kernel.org publishes in the SIGNED sha256sums.asc for v7.x, not a
-# hash of whatever the CDN happened to serve — re-checked 2026-11-30. The .asc itself verifies as
+# hash of whatever the CDN happened to serve — re-checked 2026-12-06. The .asc itself verifies as
 # a GOOD signature from "Kernel.org checksum autosigner <autosigner@kernel.org>", fingerprint
 # B886 8C80 BA62 A1FF FAF5 FDA9 632D 3A06 589D A6B1. That key carries no trust path here, so the
-# load-bearing check is CONTINUITY: the SAME signed file still lists 7.3.6 as
-# 8183d475a76a0faffa92d6cd500af421f589dfd0300a0f1060bb875e11d45723, 7.3.5 as
-# 8f293f83d54f0b7b9be56863ebc5e4ea79d73e530b4ae55c572be97ef39f0990 and 7.3.4 as
-# b11b6df8295e8e991ff040b71aaa4994a8b55caa23b6b092907f195b5840fd1f, byte-for-byte the hashes this
+# load-bearing check is CONTINUITY: the SAME signed file still lists 7.3.7 as
+# c4cbb90c12f90d59e49320b9ab0b5e7b7de0c15dd56ede5bc0c81ba16b30e59d, 7.3.6 as
+# 8183d475a76a0faffa92d6cd500af421f589dfd0300a0f1060bb875e11d45723 and 7.3.5 as
+# 8f293f83d54f0b7b9be56863ebc5e4ea79d73e530b4ae55c572be97ef39f0990, byte-for-byte the hashes this
 # pin carried and shipped before — so the file describing the version above is the same file that
 # described the releases we already trusted. Roll this list forward on each bump rather than
 # growing it; three back is enough to be a chain. (Note: keys.openpgp.org serves this key STRIPPED
@@ -85,6 +91,87 @@ git_commit: c75c928bb4af01748aa107d9fb254e7ac79c49a9
 # Treat 'in-series point release' as a prediction about EFFORT, never about RISK.
 # Re-run every gate, every time — and note that neither of those two findings came from an
 # offline gate. Both came from hardware.
+#
+# ============ 7.3.8 — PINNED 2026-12-06, HW-PASSED ODIN 3 + POCKET S2 (issue #169) ============
+#
+# 7.3.7 -> 7.3.8: 742 commits, 730 files (the CDN's incremental patch this time; it agrees with a diff
+# of the two pristine trees bar the dtc include-prefix symlinks). Zero qcom dts, qcom clk/interconnect/
+# pinctrl/remoteproc, iris, ath11k/ath12k or mac80211. drm/msm is four files, three of them ours.
+#
+# LANDED WHOLE, dropped. Each set, applied to a pristine 7.3.7, gives the 7.3.8 file BYTE-FOR-BYTE:
+#   - 0271: Rob Clark's four VM_BIND fixes, 73c339d47be3 02f598dcae1e 3d352d89ead9 8e77af45ad8b
+#     (msm_gem_submit.c, msm_gem_vma.c).
+#   - 0282: Connor Abbott's a8xx GMEM_BASE, 9f3d2502105d (adreno_gpu.c).
+#   - 1057: stable reverts 910b828b22b7 itself, ccf4dd6e6846 ("Revert "phy: qcom: qmp-pcie: Skip PHY
+#     reset if already up""), so the PHY reset is unconditional again without our patch.
+#
+# HOW IT WAS DONE: upstream's file list intersected with the 326 files our patches touch: 10 files,
+# 13 (patch, file) pairs. Each pair REVERSE-applied to a pristine 7.3.8 at --fuzz=0: only 0271 (both
+# files), 0282 and 1057 reverse. The edited set, 254 patches, applied to a pristine 7.3.8 in lexical
+# order at --fuzz=0: zero fuzz, zero rejects (128 apply at an offset); check-order.py clean.
+#
+# READ, beside our hunks:
+#   - soundwire/qcom.c: the controller IRQ is disabled before hclk is gated at runtime suspend and
+#     enabled after it is ungated at resume (075124a64cf6). 0858/0860 hunks are elsewhere (port config,
+#     transport params). Every SoundWire codec board goes through it.
+#   - aw88166.c: the "backup" path now RECORDS the RE (speaker DC resistance) calibration instead of
+#     restoring it over itself (beb60e4e7db2). 0830's hunks are dev_start, the container update and the
+#     id table, nowhere near it. re_init_val starts zeroed and only "record" sets it, so through 7.3.7
+#     the RE registers (ACR1/ACR2) were written to 0 right after the DSP config loaded, and "recovery"
+#     wrote 0 again on every start; now the config's RE survives. Every aw88166 board (Odin 2 family,
+#     Odin 3) runs its speaker protection on a different RE than it did on 7.3.7.
+#   - ufshcd.c: a failed W-LUN runtime resume now keeps clk_gating.is_suspended and the suspend hold
+#     (ad8b975350e2); rpm get_sync becomes a checked resume-and-get in two places; device-management
+#     timeouts are converted to jiffies again (a3607811e624, a 7.3.7-era regression: msecs were taken
+#     as jiffies). 1086 sets/clears is_suspended only inside ufshcd_gate_work(), which returns early
+#     while active_reqs > 0, so it cannot clear the flag the new error path keeps.
+#   - q6asm-dai.c: compress offload rejects a ring larger than the DMA buffer; 0880/0882 are PCM.
+#   - hci_qca.c: qca_memdump is NULLed after the discard path frees it; 1006/1007 untouched.
+#   - msm_drv.c: a lock leak in the metadata ioctl's krealloc failure; 0220 untouched.
+#   - also: audioreach puts S24_LE in a 32-bit container and only disconnects the route a mixer control
+#     owns (SM8550/SM8650/SM8750 audio); q6apm-dai gets the compress-ring check too; Cortex-X4 and
+#     Neoverse-V3/V3AE leave the BBML3 MIDR list (X4 erratum 3043263 is open on every revision). No-op
+#     for us as far as the list goes: ARM64_HAS_BBML3 is an EARLY_LOCAL_CPU_FEATURE decided on the boot
+#     CPU, and none of our boot cores (A55, A510, A520, Oryon) is on the list before or after. It would
+#     matter only if a boot core advertised BBM >= 3 in ID_AA64MMFR2_EL1: then the X4 would now conflict
+#     and be parked at bring-up, hence the cores-online check below. drm/sched stopped-entity and
+#     drm/vblank timer fixes; xpad device IDs; Bluetooth core MSFT/advertising UAFs; btrfs (zstd
+#     workspace UAF, reflink races, send); sched_ext and sched/topology fixes; mm (THP, gup, slub).
+# CONFIG: all 799 symbols named in the fragments exist in the patched tree. BUILD: green in the
+# container, Image + 24 dtbs + modules (7.3.8); trims confirmed (42 + 268 + 74); no unshipped-qcom
+# note; the 41 compiler warnings are all in code our patches carry (chipone_tddi 39, rmi4, spmi
+# haptics). All 799 directives (402 values + 397 `is not set`) asserted against the final .config:
+# zero mismatches. The final .config differs from 7.3.7's only by PHY_GOOGLE_USB, which now depends
+# on ARCH_GOOGLE and so drops out of the file. make test green.
+#
+# WHAT ONLY HARDWARE CAN SETTLE:
+#   - Speakers and headphones after an idle period (SoundWire runtime suspend/resume with the IRQ now
+#     masked across it) on a wcd939x board (FIT/S2/ACE) and an SM8250 board.
+#   - aw88166 speakers (Odin 3, Odin 2 family): loudness and distortion at high volume against 7.3.7,
+#     at boot, after suspend, after a reboot.
+#   - SM8550/SM8650 audio formats through audioreach (S24_LE container).
+#   - UFS boards: suspend/resume cycles and runtime idle (the W-LUN error path, the timeouts).
+#   - SM8650 (FIT/S2): /sys/devices/system/cpu/online reads 0-7 (the X4 core came up).
+#   0271, 0282 and 1057 need no leg: the code they leave behind is byte-identical to what 7.3.7 ran.
+#
+# HW, DEV CARD 2026-12-06 (one card, moved between boards; 7.3.7 had passed on all three on release):
+#   - ODIN 3 (SM8750): sound OK (operator). 0-7 online, untainted, 0 WARNING/BUG, no failed units, Wi-Fi
+#     5 GHz 80 MHz. Both aw88166 amps (4-0034, 4-0035) read RE (0x43/0x44) = 0000 from the HARDWARE
+#     while pcm0p was RUNNING: this board's amp config carries RE 0, so the aw88166 fix restores the
+#     same 0 that 7.3.7 wrote and changes nothing here. The fix can only matter on a board whose config
+#     carries a non-zero RE (Odin 2 family, untested). Err lines are known: 1001021 APM timeout, dwc3
+#     HS-PHY not in L2; Bluetooth `Frame reassembly failed (-84)` x2 at boot, attribution open.
+#   - POCKET S2 (SM8650): sound OK (operator). /sys/devices/system/cpu/online = 0-7 and no BBM line or
+#     capability conflict, so the X4 still comes up (the BBML3 leg is closed). Taint 4 = the known
+#     ID_AA64MMFR1_EL1 per-cluster SANITY difference; 0 WARNING/BUG, no failed units, Wi-Fi 5 GHz 80 MHz.
+#     xpad's `unable to receive magic message: -32` on the built-in 045e:028e pad is not 7.3.8's: its
+#     xpad change is five device IDs, and that path only warns and returns success.
+#   - POCKET MAX (SM8250): booted clean, sound result not reported. 0-7 online, 0 *ERROR*, panel
+#     connected, no failed units, Wi-Fi 5 GHz 80 MHz. Taint 512 is the two known probe-time WARNs
+#     (`dsi0_phy_pll_out_dsiclk already disabled` / `unprepared` after `DSI PLL(0) lock failed`).
+#     Not in earlier notes: DisplayPort playback open -19 and `MultiMedia1: no backend DAIs enabled`
+#     at 15 s, consistent with PipeWire probing PCMs at session start; not compared against 7.3.7.
+#   Owed: Pocket Max sound after idle (SoundWire runtime PM); an aw88166 board with a non-zero RE.
 #
 # ============ 7.3.7 — PINNED 2026-11-30, HW GATE OWED (issue #165) ============
 #
@@ -159,6 +246,8 @@ git_commit: c75c928bb4af01748aa107d9fb254e7ac79c49a9
 #     045e:028e + 1c4f:0002 enumerate, InputPlumber's Elite 2 target is up, and the operator drove
 #     Steam's settings with it.
 #   Still owed: WCN7860 Wi-Fi (Odin 3 or FIT Elite), SM8250 speakers through an underrun.
+# HW, OPERATOR, 2026-12-06: 7.3.7 validated on release builds on Odin 3 (SM8750, WCN7860), Pocket S2
+# (SM8650) and Pocket Max (SM8250).
 #
 # ============ 7.3.6 — PINNED 2026-11-24, HW GATE OWED (issue #158) ============
 #

@@ -4,6 +4,9 @@
 #   run.sh check            correctness tests (features int8 tess preamble compile gl-ubwc)
 #   run.sh autotune [N]     the autotune frame under every mode, N interleaved rounds (default 3);
 #                           $MESASYNTH_MODES adds modes, one "name|ENV=VALUE ..." per line
+#   run.sh coherent         flush / invalidate cost and correctness per memory type, both drivers
+#   run.sh lrz [N]          N LRZ iterations (default 300) per driver, default and TU_DEBUG=gmem,
+#                           counting GPU hangs and faults in dmesg around each run (needs root)
 #
 # A second driver to compare against goes in $AB (default /tmp/ab): an unpacked mesa tree with
 # usr/lib/libvulkan_freedreno.so, usr/lib/libEGL_mesa.so.0 + libgallium, and the icd.json /
@@ -99,8 +102,46 @@ for m in modes:
 EOF
 }
 
+coherent() {
+    echo "== installed driver"
+    "$BIN" coherent | tee "$OUT/coherent-installed.txt"
+    [ -f "$AB/icd.json" ] || return 0
+    echo "== baseline driver ($AB)"
+    env $(base_env) "$BIN" coherent | tee "$OUT/coherent-base.txt"
+    echo
+    echo "ms per 64 MiB, median of 9      installed   baseline"
+    awk '$1 == "METRIC" { v[FILENAME ~ /base/ ? "b" : "i", $2] = $3; k[$2] = 1 }
+         END { for (m in k) printf "  %-30s %9.3f  %9.3f\n", m, v["i", m], v["b", m] }' \
+        "$OUT/coherent-installed.txt" "$OUT/coherent-base.txt" | sort
+}
+
+# GPU trouble the kernel logged: hangcheck recoveries, lockups and SMMU / GPU faults.
+gpu_events() { dmesg 2>/dev/null | grep -c -E 'hangcheck|gpu lockup|gpu fault|smmu.*fault' || true; }
+
+lrz() {
+    iters=${1:-300}
+    drivers="installed|"
+    [ -f "$AB/icd.json" ] && drivers="$drivers
+baseline|$(base_env)"
+    printf '%-10s %-8s %-6s %s\n' driver mode events result
+    echo "$drivers" | while IFS='|' read -r drv envs; do
+        for mode in default gmem; do
+            menv=""
+            [ "$mode" = gmem ] && menv="TU_DEBUG=gmem"
+            before=$(gpu_events)
+            log="$OUT/lrz-$drv-$mode.txt"
+            env $envs $menv "$BIN" lrz "$iters" > "$log" 2>&1 || true
+            after=$(gpu_events)
+            res=$(grep -E '^(PASS|FAIL) lrz|fence wait|^FATAL' "$log" | tail -1)
+            printf '%-10s %-8s %-6s %s\n' "$drv" "$mode" "$((after - before))" "${res:-no result, see $log}"
+        done
+    done
+}
+
 case "${1:-}" in
     check) check ;;
     autotune) shift; autotune "$@" ;;
-    *) echo "usage: $0 check | autotune [rounds]" >&2; exit 2 ;;
+    coherent) coherent ;;
+    lrz) shift; lrz "$@" ;;
+    *) echo "usage: $0 check | autotune [rounds] | coherent | lrz [iterations]" >&2; exit 2 ;;
 esac

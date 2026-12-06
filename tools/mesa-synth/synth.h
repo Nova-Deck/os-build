@@ -37,7 +37,10 @@
     X(vkCmdBindPipeline) X(vkCmdBindDescriptorSets) X(vkCmdPushConstants) X(vkCmdDispatch)         \
     X(vkCmdDraw) X(vkCmdPipelineBarrier) X(vkCmdCopyImageToBuffer) X(vkCmdBeginRenderPass)         \
     X(vkCmdEndRenderPass) X(vkCmdWriteTimestamp) X(vkCmdResetQueryPool) X(vkCmdSetViewport)        \
-    X(vkCmdSetScissor) X(vkCmdBindVertexBuffers)
+    X(vkCmdSetScissor) X(vkCmdBindVertexBuffers)                                                   \
+    X(vkCmdSetDepthTestEnable) X(vkCmdSetDepthWriteEnable) X(vkCmdSetDepthCompareOp)               \
+    X(vkCmdClearDepthStencilImage) X(vkCmdCopyBuffer) X(vkCmdFillBuffer) X(vkCmdCopyImage)         \
+    X(vkFlushMappedMemoryRanges) X(vkInvalidateMappedMemoryRanges)
 
 #define DECL_FN(n) extern PFN_##n n;
 VK_INST_FUNCS(DECL_FN)
@@ -108,6 +111,17 @@ VkPipelineLayout pl_new(VkDescriptorSetLayout dsl, uint32_t pc_size, VkShaderSta
 VkDescriptorSet ds_new(VkDescriptorSetLayout dsl, int n, const VkDescriptorType *types, Buf **bufs);
 VkPipeline compute_pipe(VkPipelineLayout pl, VkShaderModule m, double *ms);
 
+// Single-subpass render passes and framebuffers (t_autotune.c).
+typedef struct {
+    VkFormat f;
+    VkSampleCountFlagBits s;
+    VkAttachmentLoadOp load;
+    VkAttachmentStoreOp store;
+    VkImageLayout initial, final;
+} AttSpec;
+VkRenderPass make_rp(int ncol, const AttSpec *col, const AttSpec *depth, const AttSpec *resolve);
+VkFramebuffer make_fb(VkRenderPass rp, int n, const Img *const *imgs, uint32_t w, uint32_t h);
+
 void cb_begin(void);
 void cb_submit_wait(void);
 void barrier_all(VkCommandBuffer cb);
@@ -139,3 +153,5 @@ void test_compile(void);
 void test_autotune(int frames);
 void test_gl_ubwc(void);
 void test_gl_tess(void);
+void test_coherent(void);
+void test_lrz(int iterations);

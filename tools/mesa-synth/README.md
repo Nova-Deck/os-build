@@ -14,6 +14,8 @@ prints one line per result (`PASS` / `FAIL` / `SKIP` / `INFO` / `METRIC`).
 | `autotune [frames]` | autotune | per-pass GPU time of a six-pass frame built so GMEM or sysmem clearly wins per pass; judges any autotune change |
 | `gl-tess` | 0015 | the `tess` matrix through freedreno (GLES 3.2): VS input from a vertex buffer, `GL_PATCH_VERTICES` per draw, single and instanced |
 | `gl-ubwc` | 0007 | GLES: render → imageStore → FBO read / FBO draw / texelFetch / second store, five formats, exact; plus the 16-layer RGBA16F store timing |
+| `coherent` | 0018 | per host-visible memory type: wall time of a whole-range `vkFlushMappedMemoryRanges` / `vkInvalidateMappedMemoryRanges` of 64 MiB (`MESASYNTH_FLUSH_MB`), and CPU→GPU after a flush / GPU→CPU after an invalidate, exact, with stale data primed in the CPU cache; on the cached non-coherent type, the same without the flush / invalidate as a control |
+| `lrz [iterations]` | 0017 | seeded sequences (`MESASYNTH_SEED`) of depth passes that clear or LOAD, D32 and D16, compare direction / depth writes / depth test switched mid-pass, partial render areas, followed by colour-only passes with and without draws, compute, depth-image clears and copies, image copies; every colour target, D32 depth and the compute output checked against a CPU model each iteration |
 
 Every compile is salted, and `MESA_SHADER_CACHE_DISABLE=true` is set, so no cache hides a compile.
 
@@ -24,6 +26,8 @@ tools/mesa-synth/build.sh                       # -> work/mesa-synth/{mesasynth,
 scp work/mesa-synth/* root@<device>:/tmp/
 ssh root@<device> /tmp/run.sh check             # correctness, installed + baseline driver
 ssh root@<device> /tmp/run.sh autotune 3        # all autotune modes, 3 interleaved rounds
+ssh root@<device> /tmp/run.sh coherent          # flush / invalidate ms per 64 MiB, both drivers
+ssh root@<device> /tmp/run.sh lrz 2000          # 2000 iterations x {installed, baseline} x {default, gmem}
 ```
 
 `run.sh` compares against a second driver unpacked under `$AB` (default `/tmp/ab`), with an
@@ -67,3 +71,8 @@ frame cap, less GPU time is less work per frame. A game that cannot reach the ca
   checks read back.
 - `compile` and `preamble` times are CPU-bound; compare drivers built with the same flags, interleaved.
 - `autotune` numbers depend on the GPU clock the governor gives; compare modes at the same cap.
+- `lrz` targets state 0017 resets, but the hang it works around has no confirmed root cause: a
+  clean baseline run does not prove the bug is absent. `run.sh lrz` reports the dmesg hangcheck and
+  fault lines each run added next to the result; a device loss ends that run with `FATAL`.
+- `coherent` runs the native arm64 driver. Proton games run the x86 build under FEX, which carries
+  the same patch, but its cache-maintenance cost under emulation is not measured here.

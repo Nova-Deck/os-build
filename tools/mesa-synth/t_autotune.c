@@ -87,15 +87,7 @@ typedef struct {
 } AtEnv;
 
 // ---- render passes ----------------------------------------------------------------------------------
-typedef struct {
-    VkFormat f;
-    VkSampleCountFlagBits s;
-    VkAttachmentLoadOp load;
-    VkAttachmentStoreOp store;
-    VkImageLayout initial, final;
-} AttSpec;
-
-static VkRenderPass make_rp(int ncol, const AttSpec *col, const AttSpec *depth, const AttSpec *resolve)
+VkRenderPass make_rp(int ncol, const AttSpec *col, const AttSpec *depth, const AttSpec *resolve)
 {
     VkAttachmentDescription ad[8];
     VkAttachmentReference cref[4], dref, rref;
@@ -132,7 +124,7 @@ static VkRenderPass make_rp(int ncol, const AttSpec *col, const AttSpec *depth, 
     return rp;
 }
 
-static VkFramebuffer make_fb(VkRenderPass rp, int n, const Img *const *imgs, uint32_t w, uint32_t h)
+VkFramebuffer make_fb(VkRenderPass rp, int n, const Img *const *imgs, uint32_t w, uint32_t h)
 {
     VkImageView v[8];
     for (int i = 0; i < n; i++) v[i] = imgs[i]->v;

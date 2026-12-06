@@ -9,6 +9,8 @@
 //   autotune [frames]  per-pass GPU time of a synthetic frame (autotune)
 //   gl-ubwc    GLES image stores into UBWC textures, content and speed (0007)
 //   gl-tess    the tess matrix through freedreno (0015, the GL half of 0009)
+//   coherent   flush/invalidate cost and correctness per host-visible memory type (0018)
+//   lrz [iterations]  LRZ state across render passes, checked against a CPU model (0017)
 //
 // Output is one line per result: PASS / FAIL / SKIP / INFO / METRIC. Exit status is 1 when any
 // FAIL was printed, 2 on a fatal error. Run it through run.sh, which also does the A/B.
@@ -23,7 +25,7 @@ static bool needs_vulkan(const char *t) { return strncmp(t, "gl-", 3) != 0; }
 int main(int argc, char **argv)
 {
     if (argc < 2) {
-        fprintf(stderr, "usage: %s features|int8|tess|preamble|compile|autotune [frames]|gl-ubwc|gl-tess|all\n",
+        fprintf(stderr, "usage: %s features|int8|tess|preamble|compile|autotune [frames]|gl-ubwc|gl-tess|coherent|lrz [iterations]|all\n",
                 argv[0]);
         return 2;
     }
@@ -67,6 +69,12 @@ int main(int argc, char **argv)
             test_gl_ubwc();
         } else if (!strcmp(t, "gl-tess")) {
             test_gl_tess();
+        } else if (!strcmp(t, "coherent")) {
+            test_coherent();
+        } else if (!strcmp(t, "lrz")) {
+            int iterations = 300;
+            if (i + 1 < argc && atoi(argv[i + 1]) > 0) iterations = atoi(argv[++i]);
+            test_lrz(iterations);
         } else {
             fprintf(stderr, "unknown test %s\n", t);
             return 2;

@@ -83,3 +83,8 @@
 		rotation = <270>;
 	};
 };
+
+&battery {
+	/* The RP5 cell is 5000 mAh; the common dtsi carries 3850 mAh. Flip 2 includes this file. */
+	charge-full-design-microamp-hours = <5000000>;
+};

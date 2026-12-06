@@ -1413,10 +1413,10 @@ index 0000000..41bbdb9
 +MODULE_LICENSE("GPL v2");
 diff --git a/drivers/power/supply/qcom_pm8150b_charger.c b/drivers/power/supply/qcom_pm8150b_charger.c
 new file mode 100644
-index 0000000..ba5300f
+index 0000000..7fbd63b
 --- /dev/null
 +++ b/drivers/power/supply/qcom_pm8150b_charger.c
-@@ -0,0 +1,951 @@
+@@ -0,0 +1,1487 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (c) 2024, Teguh Sobirin <teguh@sobir.in>.
@@ -1437,9 +1437,11 @@ index 0000000..ba5300f
 +#include <linux/module.h>
 +#include <linux/platform_device.h>
 +#include <linux/pm_wakeirq.h>
++#include <linux/pm_wakeup.h>
 +#include <linux/of.h>
 +#include <linux/power_supply.h>
 +#include <linux/regmap.h>
++#include <linux/string.h>
 +#include <linux/types.h>
 +#include <linux/workqueue.h>
 +
@@ -1555,6 +1557,22 @@ index 0000000..ba5300f
 +
 +#define CMD_ICL_OVERRIDE			0x342
 +#define ICL_OVERRIDE_BIT			BIT(0)
++
++/*
++ * BC1.2 source detection enable (APSD). The offset and bit come from downstream
++ * smb5-reg.h (USBIN_OPTIONS_1_CFG_REG / BC1P2_SRC_DETECT_BIT), not a datasheet.
++ * A Retroid Pocket 5 reads 0x1362 = 0x18 (bit 3 set) with detection working.
++ */
++#define USBIN_OPTIONS_1_CFG			0x362
++#define BC1P2_SRC_DETECT_BIT			BIT(3)
++
++/*
++ * Which input voltage the charger accepts. Values from the SM8250 downstream
++ * smb5-reg.h (USBIN_ADAPTER_ALLOW_OVERRIDE_REG, CONTINUOUS, FORCE_NULL).
++ */
++#define USBIN_ADAPTER_ALLOW_OVERRIDE		0x344
++#define ADAPTER_ALLOW_CONTINUOUS		BIT(3)
++#define ADAPTER_ALLOW_FORCE_NULL		0
 +
 +#define TYPE_C_CFG				0x358
 +#define BC1P2_START_ON_CC_BIT			BIT(7)
@@ -1673,10 +1691,47 @@ index 0000000..ba5300f
 +#define SDP_CURRENT_UA			500000
 +#define CDP_CURRENT_UA			3000000
 +#define DCP_CURRENT_UA			3300000
++
++/*
++ * A USB-in voltage above this means a PD contract (this driver never
++ * negotiates HVDCP), where BC1.2 detection has no meaning. After
++ * APSD_PD_ROUNDS unfinished detection rounds (3 polls + a rerun each, about
++ * 1.3 s) at such a voltage, the rerun loop is stopped and the input current
++ * limit is set directly - see smb5_apsd_pd_takeover().
++ */
++#define PD_SINK_MIN_UV			7000000
++#define PD_SINK_ICL_UA			1500000
++/*
++ * A PD contract below PD_SINK_MIN_UV (5 V) is read from the USB-C port's own power
++ * supply instead (tcpm registers "tcpm-source-psy-<port>"), and its current, capped
++ * here, becomes the input current limit.
++ */
++#define TCPM_PSY_PREFIX			"tcpm-source-psy-"
++#define PD_CONTRACT_MAX_UA		3000000
++#define PD_CONTRACT_MIN_UA		500000
++#define APSD_PD_ROUNDS			3
 +#define CURRENT_MAX_UA			DCP_CURRENT_UA
 +
 +/* pmi8150b registers represent current in increments of 1/40th of an amp */
 +#define CURRENT_SCALE_FACTOR		50000
++
++/*
++ * The ADC5 USB_IN_I channel reads the sense voltage in uV, not a current. While
++ * charging (buck mode) the sense gain is 0.2 V/A, so uA = uV * 100 / 20.
++ */
++#define USBIN_I_BUCK_SCALE		20
++
++/*
++ * Charge limit. The thresholds are battery percentages from the fuel gauge
++ * ("battery" psy, qcom_fg). There is no capacity interrupt we can rely on
++ * here, so a limit that is set is re-checked on a timer.
++ */
++#define CHARGE_LIMIT_POLL_MS		30000
++#define CHARGE_LIMIT_SETTLE_MS		2000	/* re-notify after a pause/resume */
++#define CHARGE_LIMIT_END_MIN		50
++#define CHARGE_LIMIT_HYSTERESIS		5	/* minimum end - start gap */
++#define CHARGE_LIMIT_START_MIN		20
++#define CHARGE_LIMIT_BATT_PSY		"battery"
 +/* clang-format on */
 +
 +enum charger_status {
@@ -1709,6 +1764,11 @@ index 0000000..ba5300f
 + * @usb_in_i_chan:	USB_IN current measurement channel
 + * @usb_in_v_chan:	USB_IN voltage measurement channel
 + * @chg_psy:		Charger power supply instance
++ * @limit_work:		Worker that enforces the charge thresholds
++ * @limit_lock:		Protects the threshold fields below
++ * @end_threshold:	Stop charging at this percentage; 100 = no limit
++ * @start_threshold:	Resume charging at or below this percentage
++ * @limit_paused:	True while we hold CHARGING_ENABLE_CMD off
 + */
 +struct smb5_chip {
 +	struct device *dev;
@@ -1718,6 +1778,9 @@ index 0000000..ba5300f
 +	struct power_supply_battery_info *batt_info;
 +
 +	struct delayed_work status_change_work;
++	int apsd_rounds;	/* unfinished detection rounds this session */
++	bool apsd_pd_off;	/* APSD off + ICL override set by the PD takeover */
++	bool allow_cont;	/* USBIN_ADAPTER_ALLOW_OVERRIDE = CONTINUOUS written */
 +	int cable_irq;
 +	bool wakeup_enabled;
 +
@@ -1725,6 +1788,16 @@ index 0000000..ba5300f
 +	struct iio_channel *usb_in_v_chan;
 +
 +	struct power_supply *chg_psy;
++	struct notifier_block psy_nb;	/* tcpm's PD contract coming up or changing */
++
++	struct delayed_work limit_work;
++	struct mutex limit_lock;
++	int end_threshold;
++	int start_threshold;
++	bool limit_paused;
++	bool limit_dead;
++	bool params_ready;	/* FV/FCC programmed; worker may touch 0x42 */
++	bool limit_notify_again; /* re-notify once the state has settled */
 +};
 +
 +static enum power_supply_property smb5_properties[] = {
@@ -1737,6 +1810,8 @@ index 0000000..ba5300f
 +	POWER_SUPPLY_PROP_HEALTH,
 +	POWER_SUPPLY_PROP_ONLINE,
 +	POWER_SUPPLY_PROP_USB_TYPE,
++	POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD,
++	POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD,
 +};
 +
 +static int smb5_get_prop_usb_online(struct smb5_chip *chip, int *val)
@@ -1750,7 +1825,7 @@ index 0000000..ba5300f
 +		return rc;
 +	}
 +
-+	*val = (stat & USBIN_PLUGIN_RT_STS_BIT);
++	*val = !!(stat & USBIN_PLUGIN_RT_STS_BIT);
 +	return 0;
 +}
 +
@@ -1880,6 +1955,173 @@ index 0000000..ba5300f
 +		val_raw);
 +}
 +
++/*
++ * While a PD contract is up, status_change_work reruns APSD after every
++ * unfinished detection and never stops. Every rerun restarts the input stage,
++ * so ICL_STATUS keeps dropping to 0 and the battery drains. Writes from outside
++ * cannot hold against it, and slowing the reruns lets detection finish as
++ * FLOAT, which wedges the input. Detection means nothing under a PD sink, so
++ * turn it off and set the input current limit here, like the downstream driver.
++ */
++static bool smb5_pd_sink(struct smb5_chip *chip, int *uv)
++{
++	if (IS_ERR_OR_NULL(chip->usb_in_v_chan))
++		return false;
++	if (iio_read_channel_processed(chip->usb_in_v_chan, uv) < 0)
++		return false;
++	return *uv > PD_SINK_MIN_UV;
++}
++
++struct smb5_pd_query {
++	int ua;
++	int uv;
++	bool found;
++};
++
++static int smb5_pd_contract_one(struct power_supply *psy, void *data)
++{
++	struct smb5_pd_query *q = data;
++	union power_supply_propval val;
++
++	if (!psy->desc->name || strncmp(psy->desc->name, TCPM_PSY_PREFIX,
++					strlen(TCPM_PSY_PREFIX)))
++		return 0;
++	if (power_supply_get_property(psy, POWER_SUPPLY_PROP_ONLINE, &val) || !val.intval)
++		return 0;
++	if (power_supply_get_property(psy, POWER_SUPPLY_PROP_USB_TYPE, &val))
++		return 0;
++	/* tcpm reports C without a contract, a PD type once one is up */
++	if (val.intval == POWER_SUPPLY_USB_TYPE_C || val.intval == POWER_SUPPLY_USB_TYPE_UNKNOWN)
++		return 0;
++	if (power_supply_get_property(psy, POWER_SUPPLY_PROP_CURRENT_MAX, &val) || val.intval <= 0)
++		return 0;
++	q->ua = clamp_t(int, val.intval, PD_CONTRACT_MIN_UA, PD_CONTRACT_MAX_UA);
++	if (!power_supply_get_property(psy, POWER_SUPPLY_PROP_VOLTAGE_NOW, &val))
++		q->uv = val.intval;
++	q->found = true;
++	return 1;
++}
++
++/*
++ * A PD contract at any voltage, read from the USB-C port's power supply. A 5 V
++ * contract looks like plain USB by voltage alone, which kept the 500 mA default.
++ */
++static bool smb5_pd_contract(struct smb5_chip *chip, int *ua)
++{
++	struct smb5_pd_query q = { 0, 0, false };
++
++	power_supply_for_each_psy(&q, smb5_pd_contract_one);
++	if (q.found)
++		*ua = q.ua;
++	return q.found;
++}
++
++/* The PD contract's voltage from the port itself, true when its above PD_SINK_MIN_UV. */
++static bool smb5_pd_contract_high(struct smb5_chip *chip, int *uv)
++{
++	struct smb5_pd_query q = { 0, 0, false };
++
++	power_supply_for_each_psy(&q, smb5_pd_contract_one);
++	*uv = q.uv;
++	return q.found && q.uv > PD_SINK_MIN_UV;
++}
++
++/* tcpm's power supply changed (a PD contract came up, went away or changed voltage). */
++static int smb5_psy_notifier(struct notifier_block *nb, unsigned long event, void *data)
++{
++	struct smb5_chip *chip = container_of(nb, struct smb5_chip, psy_nb);
++	struct power_supply *psy = data;
++
++	if (event != PSY_EVENT_PROP_CHANGED || !psy->desc->name ||
++	    strncmp(psy->desc->name, TCPM_PSY_PREFIX, strlen(TCPM_PSY_PREFIX)))
++		return NOTIFY_OK;
++	mod_delayed_work(system_percpu_wq, &chip->status_change_work, msecs_to_jiffies(300));
++	return NOTIFY_OK;
++}
++
++static void smb5_psy_notifier_remove(void *data)
++{
++	struct smb5_chip *chip = data;
++
++	power_supply_unreg_notifier(&chip->psy_nb);
++}
++
++/*
++ * A 9 V PD source with nothing drawing from it yet (a Dual Screen add-on after
++ * the handheld powered it, or a charger straight into the port) finds the
++ * charger still in its 5 V window. It flags USBIN over-voltage at the unloaded
++ * 9 V and keeps the input off, so VBUS never gets loaded and it stays that way.
++ * The downstream driver tells the charger which voltage to expect
++ * (USBIN_ADAPTER_ALLOW_OVERRIDE). CONTINUOUS accepts 5 to 12 V, and tcpm only
++ * negotiates up to the sink PDOs.
++ */
++static void smb5_adapter_allow(struct smb5_chip *chip, bool cont, int uv)
++{
++	unsigned int want = cont ? ADAPTER_ALLOW_CONTINUOUS : ADAPTER_ALLOW_FORCE_NULL;
++	unsigned int cur;
++	int rc;
++
++	/* read the register, not a cached flag: a replug can leave the two different */
++	if (!regmap_read(chip->regmap, chip->base + USBIN_ADAPTER_ALLOW_OVERRIDE, &cur) &&
++	    cur == want) {
++		chip->allow_cont = cont;
++		return;
++	}
++	rc = regmap_write(chip->regmap, chip->base + USBIN_ADAPTER_ALLOW_OVERRIDE, want);
++	if (rc < 0) {
++		dev_err(chip->dev, "Couldn't write the adapter allowance: %d\n", rc);
++		return;
++	}
++	chip->allow_cont = cont;
++	if (cont)
++		dev_info(chip->dev, "PD sink at %d mV: input allowed 5-12 V\n", uv / 1000);
++}
++
++static void smb5_apsd_pd_takeover(struct smb5_chip *chip, int uv, int icl_ua)
++{
++	int rc;
++
++	rc = regmap_update_bits(chip->regmap, chip->base + USBIN_OPTIONS_1_CFG,
++				BC1P2_SRC_DETECT_BIT, 0);
++	if (rc < 0)
++		dev_err(chip->dev, "Couldn't disable APSD: %d\n", rc);
++	rc = smb5_set_current_limit(chip, icl_ua);
++	if (rc < 0)
++		dev_err(chip->dev, "Couldn't set the input current limit: %d\n", rc);
++	rc = regmap_update_bits(chip->regmap, chip->base + CMD_ICL_OVERRIDE,
++				ICL_OVERRIDE_BIT, ICL_OVERRIDE_BIT);
++	if (rc < 0)
++		dev_err(chip->dev, "Couldn't set the ICL override: %d\n", rc);
++	if (uv > PD_SINK_MIN_UV)
++		smb5_adapter_allow(chip, true, uv);
++	chip->apsd_pd_off = true;
++	dev_warn(chip->dev,
++		 "APSD not done after %d rounds at %d mV (PD sink): APSD off, ICL %d mA\n",
++		 chip->apsd_rounds, uv / 1000, icl_ua / 1000);
++	power_supply_changed(chip->chg_psy);
++}
++
++/* Unplug, or the port leaving the source role: back to normal detection. */
++static void smb5_apsd_pd_restore(struct smb5_chip *chip)
++{
++	int rc;
++
++	chip->apsd_rounds = 0;
++	smb5_adapter_allow(chip, false, 0);
++	if (!chip->apsd_pd_off)
++		return;
++	rc = regmap_update_bits(chip->regmap, chip->base + CMD_ICL_OVERRIDE,
++				ICL_OVERRIDE_BIT, 0);
++	if (rc < 0)
++		dev_err(chip->dev, "Couldn't clear the ICL override: %d\n", rc);
++	rc = regmap_update_bits(chip->regmap, chip->base + USBIN_OPTIONS_1_CFG,
++				BC1P2_SRC_DETECT_BIT, BC1P2_SRC_DETECT_BIT);
++	if (rc < 0)
++		dev_err(chip->dev, "Couldn't re-enable APSD: %d\n", rc);
++	chip->apsd_pd_off = false;
++	dev_info(chip->dev, "PD sink ended: APSD back on\n");
++}
++
 +static void smb5_status_change_work(struct work_struct *work)
 +{
 +	unsigned int charger_type, current_ua;
@@ -1890,7 +2132,32 @@ index 0000000..ba5300f
 +	chip = container_of(work, struct smb5_chip, status_change_work.work);
 +
 +	smb5_get_prop_usb_online(chip, &usb_online);
-+	if (!usb_online)
++	if (!usb_online) {
++		int pd_uv;
++
++		/*
++		 * Over-voltage can hold the input off from the start, so it never reads as
++		 * plugged in. With a high PD contract up, allow its voltage and look again
++		 * shortly instead of calling it unplugged.
++		 */
++		if (smb5_pd_contract_high(chip, &pd_uv)) {
++			smb5_adapter_allow(chip, true, pd_uv);
++			schedule_delayed_work(&chip->status_change_work, msecs_to_jiffies(1000));
++			return;
++		}
++		smb5_apsd_pd_restore(chip);
++		return;
++	}
++
++	{
++		int pd_uv;
++
++		if (smb5_pd_sink(chip, &pd_uv) || smb5_pd_contract_high(chip, &pd_uv))
++			smb5_adapter_allow(chip, true, pd_uv);
++	}
++
++	/* PD takeover in force: detection is off and the ICL is ours */
++	if (chip->apsd_pd_off)
 +		return;
 +
 +	for (count = 0; count < 3; count++) {
@@ -1907,6 +2174,18 @@ index 0000000..ba5300f
 +	}
 +
 +	if (rc < 0) {
++		int uv = 0, icl_ua = PD_SINK_ICL_UA;
++
++		if (++chip->apsd_rounds >= APSD_PD_ROUNDS) {
++			/* read the contract first, a 9 V sink would keep the 1.5 A default */
++			bool pd = smb5_pd_contract(chip, &icl_ua);
++
++			if (smb5_pd_sink(chip, &uv) || pd) {
++				smb5_apsd_pd_takeover(chip, uv, icl_ua);
++				return;
++			}
++		}
++		/* keep the reruns 1 s apart, a slower rerun lets APSD finish as FLOAT */
 +		rc = regmap_update_bits(chip->regmap, chip->base + CMD_APSD,
 +					APSD_RERUN_BIT, APSD_RERUN_BIT);
 +		schedule_delayed_work(&chip->status_change_work,
@@ -1914,6 +2193,8 @@ index 0000000..ba5300f
 +		dev_dbg(chip->dev, "get charger type failed, rerun apsd\n");
 +		return;
 +	}
++
++	chip->apsd_rounds = 0;
 +
 +	switch (charger_type) {
 +	case POWER_SUPPLY_USB_TYPE_CDP:
@@ -1953,6 +2234,19 @@ index 0000000..ba5300f
 +	return iio_read_channel_processed(chan, val);
 +}
 +
++/* USB-in current in uA; smb5_get_iio_chan() reports 0 unless charging. */
++static int smb5_get_usbin_current(struct smb5_chip *chip, int *val)
++{
++	int rc;
++
++	rc = smb5_get_iio_chan(chip, chip->usb_in_i_chan, val);
++	if (rc < 0)
++		return rc;
++
++	*val = DIV_ROUND_CLOSEST(*val * 100, USBIN_I_BUCK_SCALE);
++	return 0;
++}
++
 +static int smb5_get_prop_health(struct smb5_chip *chip, int *val)
 +{
 +	int rc;
@@ -1990,6 +2284,185 @@ index 0000000..ba5300f
 +	return 0;
 +}
 +
++/*
++ * Caller holds limit_lock. Writes the bit unconditionally - the worker calls
++ * this on every poll so the hardware is re-asserted to the desired state even
++ * if something changed it behind the cached flag - but only logs and notifies
++ * on a real transition.
++ */
++static int smb5_limit_set_paused(struct smb5_chip *chip, bool pause)
++{
++	int rc;
++
++	rc = regmap_update_bits(chip->regmap, chip->base + CHARGING_ENABLE_CMD,
++				CHARGING_ENABLE_CMD_BIT,
++				pause ? 0 : CHARGING_ENABLE_CMD_BIT);
++	if (rc < 0) {
++		dev_err(chip->dev, "Couldn't %s charging for limit: %d\n",
++			pause ? "pause" : "resume", rc);
++		return rc;
++	}
++
++	if (chip->limit_paused != pause) {
++		chip->limit_paused = pause;
++		dev_info(chip->dev, "charge limit: charging %s\n",
++			 pause ? "paused" : "resumed");
++		power_supply_changed(chip->chg_psy);
++		/*
++		 * The charger state machine takes a moment to reach DISABLE (or
++		 * leave it). A listener that reads STATUS in response to the
++		 * notification above can see the old state - the fuel gauge
++		 * cached "Charging" while paused. Notify again once settled.
++		 */
++		chip->limit_notify_again = true;
++		mod_delayed_work(system_percpu_wq, &chip->limit_work,
++				 msecs_to_jiffies(CHARGE_LIMIT_SETTLE_MS));
++	}
++	return 0;
++}
++
++/*
++ * Enforce the charge thresholds by gating CHARGING_ENABLE_CMD, the same bit
++ * smb5_init_seq sets at probe. Only the battery path is gated: USBIN stays up,
++ * so the system keeps running from external power while the battery holds.
++ *
++ * Fails safe: if capacity cannot be read, the current state is kept and the
++ * check retried. Charging is never re-enabled unless we paused it ourselves.
++ *
++ * Limitation: the timer does not run while the system is suspended, so a
++ * threshold crossed during suspend is acted on at the next resume.
++ */
++static void smb5_limit_work(struct work_struct *work)
++{
++	struct smb5_chip *chip = container_of(work, struct smb5_chip,
++					      limit_work.work);
++	union power_supply_propval cap;
++	struct power_supply *batt;
++	bool want;
++	int rc;
++
++	mutex_lock(&chip->limit_lock);
++
++	if (chip->limit_dead)
++		goto out;	/* driver going away: do not requeue */
++
++	/*
++	 * Never touch CHARGING_ENABLE_CMD before smb5_init_charge_params has
++	 * programmed the float voltage and current: re-asserting "enabled"
++	 * then would charge on untrusted bootloader values. It kicks this
++	 * worker once it is done.
++	 */
++	if (!chip->params_ready)
++		goto out;
++
++	if (chip->limit_notify_again) {
++		chip->limit_notify_again = false;
++		power_supply_changed(chip->chg_psy);
++	}
++
++	if (chip->end_threshold >= 100) {
++		/* never stop polling while charging is still held off */
++		if (chip->limit_paused && smb5_limit_set_paused(chip, false) < 0)
++			goto resched;
++		goto out;	/* no limit: stop polling */
++	}
++
++	batt = power_supply_get_by_name(CHARGE_LIMIT_BATT_PSY);
++	if (!batt) {
++		dev_dbg(chip->dev, "charge limit: battery psy not found yet\n");
++		goto resched;
++	}
++	rc = power_supply_get_property(batt, POWER_SUPPLY_PROP_CAPACITY, &cap);
++	power_supply_put(batt);
++	if (rc < 0) {
++		dev_dbg(chip->dev, "charge limit: capacity read failed: %d\n", rc);
++		goto resched;
++	}
++
++	/* hysteresis on the cached decision, then re-assert it every poll */
++	want = chip->limit_paused;
++	if (!want && cap.intval >= chip->end_threshold)
++		want = true;
++	else if (want && cap.intval <= chip->start_threshold)
++		want = false;
++	smb5_limit_set_paused(chip, want);
++
++resched:
++	schedule_delayed_work(&chip->limit_work,
++			      msecs_to_jiffies(CHARGE_LIMIT_POLL_MS));
++out:
++	mutex_unlock(&chip->limit_lock);
++}
++
++static int smb5_set_threshold(struct smb5_chip *chip,
++			      enum power_supply_property psp, int val)
++{
++	int rc = 0;
++
++	mutex_lock(&chip->limit_lock);
++
++	if (chip->limit_dead) {
++		rc = -ENODEV;
++		goto out;
++	}
++
++	if (psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD) {
++		if (val < CHARGE_LIMIT_END_MIN || val > 100) {
++			rc = -EINVAL;
++			goto out;
++		}
++		/* WRITE_ONCE pairs with the lockless READ_ONCE in get_property */
++		WRITE_ONCE(chip->end_threshold, val);
++		/* keep the resume point at least HYSTERESIS below the limit */
++		if (chip->start_threshold > val - CHARGE_LIMIT_HYSTERESIS)
++			WRITE_ONCE(chip->start_threshold,
++				   val - CHARGE_LIMIT_HYSTERESIS);
++	} else {
++		/*
++		 * The fuel gauge never reports below 1%, so a very low resume
++		 * point could hold charging off indefinitely; and a gap under
++		 * HYSTERESIS makes charging flap at the limit.
++		 */
++		if (val < CHARGE_LIMIT_START_MIN ||
++		    val > chip->end_threshold - CHARGE_LIMIT_HYSTERESIS) {
++			rc = -EINVAL;
++			goto out;
++		}
++		WRITE_ONCE(chip->start_threshold, val);
++	}
++
++out:
++	mutex_unlock(&chip->limit_lock);
++	if (!rc)
++		mod_delayed_work(system_percpu_wq, &chip->limit_work, 0);
++	return rc;
++}
++
++/*
++ * devm action, registered right after the psy so it runs BEFORE the psy is
++ * unregistered: stop new threshold writes from queueing the worker, then
++ * cancel it, so it can never call power_supply_changed() on a freed psy.
++ */
++static void smb5_limit_teardown(void *data)
++{
++	struct smb5_chip *chip = data;
++
++	mutex_lock(&chip->limit_lock);
++	chip->limit_dead = true;
++	mutex_unlock(&chip->limit_lock);
++	cancel_delayed_work_sync(&chip->limit_work);
++
++	/*
++	 * Do not leave the battery held off with no driver left to release
++	 * it. The float voltage and current programmed at probe stay in the
++	 * hardware, so re-enabling here is safe.
++	 */
++	if (chip->limit_paused)
++		regmap_update_bits(chip->regmap, chip->base + CHARGING_ENABLE_CMD,
++				   CHARGING_ENABLE_CMD_BIT,
++				   CHARGING_ENABLE_CMD_BIT);
++}
++
 +static int smb5_get_property(struct power_supply *psy,
 +			     enum power_supply_property psp,
 +			     union power_supply_propval *val)
@@ -2006,8 +2479,7 @@ index 0000000..ba5300f
 +	case POWER_SUPPLY_PROP_CURRENT_MAX:
 +		return smb5_get_current_limit(chip, &val->intval);
 +	case POWER_SUPPLY_PROP_CURRENT_NOW:
-+		return smb5_get_iio_chan(chip, chip->usb_in_i_chan,
-+					 &val->intval);
++		return smb5_get_usbin_current(chip, &val->intval);
 +	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
 +		return smb5_get_iio_chan(chip, chip->usb_in_v_chan,
 +					 &val->intval);
@@ -2019,6 +2491,12 @@ index 0000000..ba5300f
 +		return smb5_get_prop_health(chip, &val->intval);
 +	case POWER_SUPPLY_PROP_USB_TYPE:
 +		return smb5_apsd_get_charger_type(chip, &val->intval);
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
++		val->intval = READ_ONCE(chip->start_threshold);
++		return 0;
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
++		val->intval = READ_ONCE(chip->end_threshold);
++		return 0;
 +	default:
 +		dev_err(chip->dev, "invalid property: %d\n", psp);
 +		return -EINVAL;
@@ -2034,6 +2512,9 @@ index 0000000..ba5300f
 +	switch (psp) {
 +	case POWER_SUPPLY_PROP_CURRENT_MAX:
 +		return smb5_set_current_limit(chip, val->intval);
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
++		return smb5_set_threshold(chip, psp, val->intval);
 +	default:
 +		dev_err(chip->dev, "No setter for property: %d\n", psp);
 +		return -EINVAL;
@@ -2045,6 +2526,8 @@ index 0000000..ba5300f
 +{
 +	switch (psp) {
 +	case POWER_SUPPLY_PROP_CURRENT_MAX:
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
 +		return 1;
 +	default:
 +		return 0;
@@ -2076,6 +2559,10 @@ index 0000000..ba5300f
 +
 +	schedule_delayed_work(&chip->status_change_work,
 +			      msecs_to_jiffies(1500));
++
++	/* re-check the charge limit now, not up to a poll interval later */
++	if (READ_ONCE(chip->end_threshold) < 100)
++		mod_delayed_work(system_percpu_wq, &chip->limit_work, 0);
 +
 +	return IRQ_HANDLED;
 +}
@@ -2286,11 +2773,29 @@ index 0000000..ba5300f
 +	if (!desc->name)
 +		return -ENOMEM;
 +
++	/*
++	 * The threshold properties become writable the moment the psy is
++	 * registered, so their lock and worker must exist before that.
++	 * Default is no limit; userspace opts in.
++	 */
++	chip->end_threshold = 100;
++	chip->start_threshold = 100 - CHARGE_LIMIT_HYSTERESIS;
++	rc = devm_mutex_init(chip->dev, &chip->limit_lock);
++	if (rc)
++		return dev_err_probe(chip->dev, rc, "Failed to init limit lock\n");
++	/* cancelled by smb5_limit_teardown, registered after the psy below */
++	INIT_DELAYED_WORK(&chip->limit_work, smb5_limit_work);
++
 +	chip->chg_psy =
 +		devm_power_supply_register(chip->dev, desc, &supply_config);
 +	if (IS_ERR(chip->chg_psy))
 +		return dev_err_probe(chip->dev, PTR_ERR(chip->chg_psy),
 +				     "failed to register power supply\n");
++
++	rc = devm_add_action_or_reset(chip->dev, smb5_limit_teardown, chip);
++	if (rc)
++		return dev_err_probe(chip->dev, rc,
++				     "Failed to register charge limit teardown\n");
 +
 +	rc = power_supply_get_battery_info(chip->chg_psy, &chip->batt_info);
 +	if (rc)
@@ -2303,7 +2808,20 @@ index 0000000..ba5300f
 +		return dev_err_probe(chip->dev, rc,
 +				     "Failed to init status change work\n");
 +
-+	rc = clamp(chip->batt_info->voltage_max_design_uv, 3600000, 4450000);
++	chip->psy_nb.notifier_call = smb5_psy_notifier;
++	rc = power_supply_reg_notifier(&chip->psy_nb);
++	if (rc < 0)
++		return dev_err_probe(chip->dev, rc, "Couldn't register the PD contract notifier\n");
++	rc = devm_add_action_or_reset(chip->dev, smb5_psy_notifier_remove, chip);
++	if (rc < 0)
++		return rc;
++
++	/* the battery's own charge voltage when its lower than the design max */
++	rc = chip->batt_info->voltage_max_design_uv;
++	if (chip->batt_info->constant_charge_voltage_max_uv > 0 &&
++	    (rc <= 0 || chip->batt_info->constant_charge_voltage_max_uv < rc))
++		rc = chip->batt_info->constant_charge_voltage_max_uv;
++	rc = clamp(rc, 3600000, 4450000);
 +	rc = (rc - 3600000) / 10000;
 +	rc = regmap_update_bits(chip->regmap, chip->base + FLOAT_VOLTAGE_CFG,
 +				FLOAT_VOLTAGE_SETTING_MASK, rc);
@@ -2312,12 +2830,24 @@ index 0000000..ba5300f
 +
 +	rc = chip->batt_info->constant_charge_current_max_ua;
 +	if (rc <= 0)
-+		rc = min(chip->batt_info->charge_full_design_uah / 2, 3000000);
++		rc = chip->batt_info->charge_full_design_uah / 2;
++	rc = min(rc, 3000000);		/* never above 3 A, whatever the battery node says */
 +	rc = regmap_update_bits(chip->regmap,
 +				chip->base + FAST_CHARGE_CURRENT_CFG,
 +				FAST_CHARGE_CURRENT_SETTING_MASK, rc / 50000);
 +	if (rc < 0)
 +		return dev_err_probe(chip->dev, rc, "Couldn't set charge current\n");
++
++	/*
++	 * The threshold sysfs is live from psy registration; the worker holds
++	 * off until params_ready. Once FV/FCC are programmed, kick it so a
++	 * limit written early is enforced straight away.
++	 */
++	mutex_lock(&chip->limit_lock);
++	chip->params_ready = true;
++	mutex_unlock(&chip->limit_lock);
++	if (READ_ONCE(chip->end_threshold) < 100)
++		mod_delayed_work(system_percpu_wq, &chip->limit_work, 0);
 +
 +	rc = smb5_init_irq(chip, &irq, "bat-ov", smb5_handle_batt_overvoltage);
 +	if (rc < 0)
@@ -2336,7 +2866,13 @@ index 0000000..ba5300f
 +	if (rc < 0)
 +		return rc;
 +
-+	rc = dev_pm_set_wake_irq(chip->dev, chip->cable_irq);
++	/* devm: there is no .remove() to clear the wake irq on unbind */
++	rc = devm_device_init_wakeup(chip->dev);
++	if (rc < 0)
++		return dev_err_probe(chip->dev, rc,
++				     "Couldn't init wakeup source\n");
++
++	rc = devm_pm_set_wake_irq(chip->dev, chip->cable_irq);
 +	if (rc < 0)
 +		return dev_err_probe(chip->dev, rc, "Couldn't set wake irq\n");
 +

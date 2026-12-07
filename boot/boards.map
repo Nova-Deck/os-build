@@ -9,8 +9,8 @@
 # <device-id> and <name> mirror NOVADECK_DEVICE_ID / NOVADECK_DEVICE_NAME in the
 # runtime profiles (the menuentry id/title must match the identity the OS
 # reports); tests/test-stage2-grub.sh cross-checks the two stay in sync. Every
-# <dtb> must exist under kernel/dts/qcom/ and every board DTB must be covered
-# here or by the filename-derived top-dpad entry.
+# <dtb> must exist under kernel/dts/qcom/ or be listed in kernel/dts/upstream-boards.list,
+# and every board DTB must be covered here or by the filename-derived top-dpad entry.
 #
 # The bootargs column carries only what is SPECIFIC to the board — the args every
 # board gets (quiet, video=efifb:off, console=tty0, ...) live in BOOT_CMDLINE in
@@ -32,7 +32,7 @@ ayaneo-pocket-dmg	AYANEO Pocket DMG	qcs8550-ayaneo-pocketdmg	allow_mismatched_32
 ayaneo-pocket-ds	AYANEO Pocket DS	qcs8550-ayaneo-pocketds	allow_mismatched_32bit_el0 fw_devlink.strict=1 pcie_ports=compat irqaffinity=0-2 usbcore.interrupt_interval_override=045e:028e:2
 ayaneo-pocket-evo	AYANEO Pocket EVO	qcs8550-ayaneo-pocketevo	allow_mismatched_32bit_el0 fw_devlink.strict=1 pcie_ports=compat irqaffinity=0-2 usbcore.interrupt_interval_override=045e:028e:2
 ayaneo-pocket-s1k	AYANEO Pocket S 1K	qcs8550-ayaneo-pockets1k	allow_mismatched_32bit_el0 fw_devlink.strict=1 pcie_ports=compat irqaffinity=0-2 usbcore.interrupt_interval_override=045e:028e:2
-ayaneo-pocket-s2	AYANEO Pocket S2	sm8650-ayaneo-ps2	irqaffinity=0-1 usbcore.interrupt_interval_override=045e:028e:2
+ayaneo-pocket-s2	AYANEO Pocket S2	sm8650-ayaneo-pocket-s2	irqaffinity=0-1 usbcore.interrupt_interval_override=045e:028e:2
 ayaneo-pocket-s2k	AYANEO Pocket S 2K	qcs8550-ayaneo-pockets2k	allow_mismatched_32bit_el0 fw_devlink.strict=1 pcie_ports=compat irqaffinity=0-2 usbcore.interrupt_interval_override=045e:028e:2
 ayn-odin-2	AYN Odin 2	qcs8550-ayn-odin2	allow_mismatched_32bit_el0 fw_devlink.strict=1 pcie_ports=compat irqaffinity=0-2
 ayn-odin-2-mini	AYN Odin 2 Mini	qcs8550-ayn-odin2mini	allow_mismatched_32bit_el0 fw_devlink.strict=1 pcie_ports=compat irqaffinity=0-2
@@ -40,7 +40,7 @@ ayn-odin-2-portal	AYN Odin 2 Portal	qcs8550-ayn-odin2portal	allow_mismatched_32b
 ayn-odin-3	AYN Odin 3	cq8725s-ayn-odin3	irqaffinity=0-1
 ayn-thor	AYN Thor	qcs8550-ayn-thor	allow_mismatched_32bit_el0 fw_devlink.strict=1 pcie_ports=compat irqaffinity=0-2
 ayn-thor-lite	AYN Thor Lite	sm8250-ayn-thorlite
-konkr-pocket-fit	KONKR Pocket FIT	sm8650-konkr-pf	irqaffinity=0-1 usbcore.interrupt_interval_override=045e:028e:2
+konkr-pocket-fit	KONKR Pocket FIT	sm8650-konkr-pocket-fit	irqaffinity=0-1 usbcore.interrupt_interval_override=045e:028e:2
 konkr-pocket-fit-elite	KONKR Pocket FIT Elite	sm8750-konkr-pf-elite	irqaffinity=0-1
 mangmi-air-y-pro	MANGMI Air Y Pro	sm8250-mangmi-air-y-pro
 mangmi-pocket-max	MANGMI Pocket Max	sm8250-mangmi-pocket-max

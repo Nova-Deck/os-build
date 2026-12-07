@@ -20,7 +20,7 @@ session.
 
 | File | What it is |
 |---|---|
-| [`ramoops-crash-debug/enable-ramoops-on-the-pocket-fit.diff`](ramoops-crash-debug/enable-ramoops-on-the-pocket-fit.diff) | `git apply`-able. It adds `CONFIG_PSTORE_RAM=y` and `CONFIG_PSTORE_CONSOLE=y` to `kernel/kernel.config`, the `ramoops` reserved-memory node to `sm8650-konkr-pf.dts`, and the pstore salvage patch as `kernel/patches/0985-…`. |
+| [`ramoops-crash-debug/enable-ramoops-on-the-pocket-fit.diff`](ramoops-crash-debug/enable-ramoops-on-the-pocket-fit.diff) | `git apply`-able. It adds `CONFIG_PSTORE_RAM=y` and `CONFIG_PSTORE_CONSOLE=y` to `kernel/kernel.config`, the `ramoops` reserved-memory node to `sm8650-konkr-pocket-fit.dts`, and the pstore salvage patch as `kernel/patches/0985-…`. |
 | [`ramoops-crash-debug/reboot-loop.sh`](ramoops-crash-debug/reboot-loop.sh) | Reboots the device until a reset is caught, without burning the slot, and saves each previous boot's console. |
 | [`ramoops-crash-debug/decode-ramoops.py`](ramoops-crash-debug/decode-ramoops.py) | Reads a bit-decayed console by matching each line against a clean dmesg. It is only needed when the ECC could not repair the text. |
 | [`ramoops-crash-debug/count-resets.py`](ramoops-crash-debug/count-resets.py) | Counts the resets in a run from the gaps between journal boots. This is the count to trust (§4). |

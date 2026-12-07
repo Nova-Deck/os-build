@@ -773,7 +773,7 @@
 };
 
 /* ===================================================================== *
- *  Display — DSI panel "ar14 1080p 144hz" (same family as sm8650-konkr-pf)
+ *  Display — DSI panel "ar14 1080p 144hz" (same family as sm8650-konkr-pocket-fit)
  *  Values below were derived from the stock device tree unless noted.
  * ===================================================================== */
 
@@ -940,7 +940,7 @@
  * none). On stock it sits on i2c bus 4 addr 0x48, IRQ TLMM 162 (edge),
  * driver "chipone-tddi" = the Chipone CTS family: the full ICNL9922C fork we
  * already ship for the SM8650 Pocket FIT (kernel/patches/0738), vendor
- * chipone,* binding like sm8650-konkr-pf.dts. No ICNL firmware blob is
+ * chipone,* binding like sm8650-konkr-pocket-fit.dts. No ICNL firmware blob is
  * needed — the firmware is panel-resident.
  * Stock node: /soc/qcom,qupv3_1_geni_se@ac0000/i2c@a90000/chipone_tddi@48
  * (= mainline &i2c4), rst=TLMM161, x/y=1080/1920. Native X is inverted; the
@@ -970,7 +970,7 @@
 	clock-frequency = <400000>;
 	status = "okay";
 
-	/* Panel AVDD boost/bias — same chip as sm8650-konkr-pf.
+	/* Panel AVDD boost/bias — same chip as sm8650-konkr-pocket-fit.
 	 * Bindings: Documentation/devicetree/bindings/regulator/sgmicro,sgm3804.yaml
 	 * — one child regulator per rail, each with its own enable-gpios. The
 	 * enables are transcribed from the stock fdt: bias-enp-gpio = gpio56,

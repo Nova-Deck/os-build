@@ -1,8 +1,8 @@
-diff --git a/kernel/dts/qcom/sm8650-konkr-pf.dts b/kernel/dts/qcom/sm8650-konkr-pf.dts
-index f30f0a1..ab5c1ae 100644
---- a/kernel/dts/qcom/sm8650-konkr-pf.dts
-+++ b/kernel/dts/qcom/sm8650-konkr-pf.dts
-@@ -64,6 +64,29 @@
+diff --git a/kernel/dts/qcom/sm8650-konkr-pocket-fit.dts b/kernel/dts/qcom/sm8650-konkr-pocket-fit.dts
+index 186166a..369a018 100644
+--- a/kernel/dts/qcom/sm8650-konkr-pocket-fit.dts
++++ b/kernel/dts/qcom/sm8650-konkr-pocket-fit.dts
+@@ -108,6 +108,29 @@
  			"qcom/sm8650/konkr/pf/cdsp_dtb.mbn";
  };
  
@@ -29,9 +29,9 @@ index f30f0a1..ab5c1ae 100644
 +	};
 +};
 +
- /*
-  * Touchscreen: ChipOne ICNL9922C TDDI controller.
-  *
+ /* stock sdc2_on is 16 mA on clk, cmd and data */
+ &sdc2_default {
+ 	cmd-pins {
 diff --git a/kernel/kernel.config b/kernel/kernel.config
 index c1c3a57..898d122 100644
 --- a/kernel/kernel.config

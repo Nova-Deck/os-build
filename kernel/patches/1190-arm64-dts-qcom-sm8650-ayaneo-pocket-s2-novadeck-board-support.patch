@@ -1,0 +1,849 @@
+From: Philippe Simons <simons.philippe@gmail.com>
+Subject: [PATCH] arm64: dts: qcom: sm8650-ayaneo-pocket-s2: novadeck board support
+
+Complete mainline's Pocket S2 tree with the hardware whose drivers we
+carry, and diverge where we deliberately differ. The KONKR Pocket FIT
+includes this file, so everything here reaches both boards.
+
+Added (drivers carried in this stack): the dual-DSI ayaneo,wt0630-2k
+panel with its sgm3804 AVDD/AVEE and sy7758 backlight on i2c9, the
+goodix touchscreen on i2c4, the AYANEO controller MCU on uart13, and
+the ayaneo,pocket-s2-sndcard card with the WCD jack and SoundWire HPH
+PCM values from the stock trees.
+
+Also: GPU enabled with the linux-firmware zap and the 903/1000/1050 MHz
+OPPs, QCE disabled (7.3's driver is BROKEN, and an unbound consumer
+holds every NoC at INT_MAX), the PMK8550 RTC with its SDAM offset, the
+stock SD HS cap and DLL value, the speaker SD pin levels, the
+power-led label /usr/lib/novadeck/power-led drives, and the model
+string device-env keys on ("AYANEO Pocket S2", without "(Pro)").
+
+Removed: the modem, camera, IPA and OEM/trusted-UI VM carve-outs
+(~470 MB, none of that firmware runs here), and the fan's active trips
+on every CPU/GPU zone, since novadeck-powerd owns pwm1 and the thermal
+core would fight it.
+
+Moved: PERST#/WAKE# from the host bridges to the Root Ports. The PCI
+core takes WAKE# from the port node only (pci_configure_of_wake_gpio),
+so on the bridge it never becomes a wake IRQ.
+
+Never posted.
+---
+ .../boot/dts/qcom/sm8650-ayaneo-pocket-s2.dts      |  639 +++++++++++++-------
+ 1 file changed, 420 insertions(+), 219 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8650-ayaneo-pocket-s2.dts b/arch/arm64/boot/dts/qcom/sm8650-ayaneo-pocket-s2.dts
+index 6ddf30e..e3a98d6 100644
+--- a/arch/arm64/boot/dts/qcom/sm8650-ayaneo-pocket-s2.dts
++++ b/arch/arm64/boot/dts/qcom/sm8650-ayaneo-pocket-s2.dts
+@@ -20,14 +20,37 @@
+ /delete-node/ &rmtfs_mem;
+ /delete-node/ &hwfence_shbuf;
+ 
++/*
++ * Carve-outs for firmware this board never runs: there is no modem, and neither the
++ * camera, IPA nor the OEM/trusted-UI VMs are used. Together they hold back ~470 MB.
++ */
++/delete-node/ &camera_mem;
++/delete-node/ &ipa_fw_mem;
++/delete-node/ &ipa_gsi_mem;
++
++/delete-node/ &remoteproc_mpss;
++/delete-node/ &mpss_mem;
++/delete-node/ &q6_mpss_dtb_mem;
++/delete-node/ &mpss_dsm_mem;
++/delete-node/ &mpss_dsm_mem_2;
++/delete-node/ &qlink_logging_mem;
++
++/delete-node/ &oem_vm_mem;
++/delete-node/ &trust_ui_vm_mem;
++
+ / {
+-	model = "AYANEO Pocket S2 (Pro)";
++	/*
++	 * The model is the board identity userspace keys on (/usr/lib/novadeck/device-env),
++	 * and one tree serves both the S2 and the S2 Pro.
++	 */
++	model = "AYANEO Pocket S2";
+ 	compatible = "ayaneo,pocket-s2", "qcom,sm8650";
+ 	chassis-type = "handset";
+ 
+ 	aliases {
+ 		serial0 = &uart15;
+ 		serial1 = &uart14;
++		hsuart0 = &uart13;
+ 	};
+ 
+ 	wcd939x: audio-codec {
+@@ -43,6 +66,16 @@
+ 		qcom,mbhc-buttons-vthreshold-microvolt = <75000 150000 237000 500000 500000 500000 500000 500000>;
+ 		qcom,mbhc-headset-vthreshold-microvolt = <1700000>;
+ 		qcom,mbhc-headphone-vthreshold-microvolt = <50000>;
++		/*
++		 * The 3.5 mm jack's switches are normally-closed: stock sets
++		 * qcom,msm-mbhc-hphl-swh = <0> and qcom,msm-mbhc-gnd-swh = <0> on
++		 * both the Pocket FIT and the Pocket S2. Without these, mainline
++		 * programs normally-open, the boot-time mechanical interrupt reads
++		 * an empty jack as inserted, and no plug or unplug is ever seen.
++		 */
++		qcom,hphl-jack-type-normally-closed;
++		qcom,ground-jack-type-normally-closed;
++		qcom,usbss-measurement = <&wcd_usbss>;
+ 		qcom,rx-device = <&wcd_rx>;
+ 		qcom,tx-device = <&wcd_tx>;
+ 
+@@ -172,6 +205,22 @@
+ 		};
+ 	};
+ 
++	sy7758_vdd33_reg: sy7758-vdd33-regulator {
++		compatible = "regulator-fixed";
++
++		regulator-name = "sy7758_vdd33";
++		regulator-min-microvolt = <3300000>;
++		regulator-max-microvolt = <3300000>;
++
++		gpios = <&tlmm 163 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++
++		vin-supply = <&vph_pwr>;
++
++		pinctrl-0 = <&sy7758_vdd33>;
++		pinctrl-names = "default";
++	};
++
+ 	upd720201_avdd33_reg: upd720201-avdd33-regulator {
+ 		compatible = "regulator-fixed";
+ 
+@@ -220,8 +269,13 @@
+ 		pinctrl-names = "default";
+ 	};
+ 
++	/*
++	 * The speakers sit on WSA2 only. The ayaneo,pocket-s2-sndcard card maps the
++	 * stereo stream onto the WSA2 channels (mainline 62dc2554d36d) and pairs with
++	 * the WSA-typed topology linux-firmware ships for this board.
++	 */
+ 	sound {
+-		compatible = "qcom,sm8650-sndcard", "qcom,sm8450-sndcard";
++		compatible = "ayaneo,pocket-s2-sndcard";
+ 		model = "SM8650-APS2";
+ 		audio-routing = "SpkrLeft IN", "WSA_SPK1 OUT",
+ 				"SpkrRight IN", "WSA_SPK2 OUT",
+@@ -755,106 +809,13 @@
+ 	};
+ };
+ 
+-&cpu2_top_thermal {
+-	trips {
+-		cpu2_active: cpu2-active {
+-			temperature = <38000>;
+-			hysteresis = <2000>;
+-			type = "active";
+-		};
+-	};
+-
+-	cooling-maps {
+-		map {
+-			trip = <&cpu2_active>;
+-			cooling-device = <&fan THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+-		};
+-	};
+-};
+-
+-&cpu3_top_thermal {
+-	trips {
+-		cpu3_active: cpu3-active {
+-			temperature = <38000>;
+-			hysteresis = <2000>;
+-			type = "active";
+-		};
+-	};
+-
+-	cooling-maps {
+-		map {
+-			trip = <&cpu3_active>;
+-			cooling-device = <&fan THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+-		};
+-	};
+-};
+-
+-&cpu4_top_thermal {
+-	trips {
+-		cpu4_active: cpu4-active {
+-			temperature = <38000>;
+-			hysteresis = <2000>;
+-			type = "active";
+-		};
+-	};
+-
+-	cooling-maps {
+-		map {
+-			trip = <&cpu4_active>;
+-			cooling-device = <&fan THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+-		};
+-	};
+-};
+-
+-&cpu5_top_thermal {
+-	trips {
+-		cpu5_active: cpu5-active {
+-			temperature = <38000>;
+-			hysteresis = <2000>;
+-			type = "active";
+-		};
+-	};
+-
+-	cooling-maps {
+-		map {
+-			trip = <&cpu5_active>;
+-			cooling-device = <&fan THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+-		};
+-	};
+-};
+-
+-&cpu6_top_thermal {
+-	trips {
+-		cpu6_active: cpu6-active {
+-			temperature = <38000>;
+-			hysteresis = <2000>;
+-			type = "active";
+-		};
+-	};
+-
+-	cooling-maps {
+-		map {
+-			trip = <&cpu6_active>;
+-			cooling-device = <&fan THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+-		};
+-	};
+-};
+-
+-&cpu7_top_thermal {
+-	trips {
+-		cpu7_active: cpu7-active {
+-			temperature = <38000>;
+-			hysteresis = <2000>;
+-			type = "active";
+-		};
+-	};
+-
+-	cooling-maps {
+-		map {
+-			trip = <&cpu7_active>;
+-			cooling-device = <&fan THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+-		};
+-	};
++/*
++ * No QCE driver: 7.3 makes CRYPTO_DEV_QCE depend on BROKEN. Left enabled, the node is a
++ * consumer that never binds, so the interconnect providers never reach sync_state and every
++ * NoC node stays voted at INT_MAX.
++ */
++&crypto {
++	status = "disabled";
+ };
+ 
+ &gpi_dma1 {
+@@ -865,125 +826,41 @@
+ 	status = "okay";
+ };
+ 
+-&gpu0_cooling_maps {
+-	map1 {
+-		trip = <&gpu0_active>;
+-		cooling-device = <&fan THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+-	};
+-};
+-
+-&gpu1_cooling_maps {
+-	map1 {
+-		trip = <&gpu1_active>;
+-		cooling-device = <&fan THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+-	};
+-};
+-
+-&gpu2_cooling_maps {
+-	map1 {
+-		trip = <&gpu2_active>;
+-		cooling-device = <&fan THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+-	};
+-};
+-
+-&gpu3_cooling_maps {
+-	map1 {
+-		trip = <&gpu3_active>;
+-		cooling-device = <&fan THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+-	};
+-};
+-
+-&gpu4_cooling_maps {
+-	map1 {
+-		trip = <&gpu4_active>;
+-		cooling-device = <&fan THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+-	};
+-};
+-
+-&gpu5_cooling_maps {
+-	map1 {
+-		trip = <&gpu5_active>;
+-		cooling-device = <&fan THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+-	};
+-};
+-
+-&gpu6_cooling_maps {
+-	map1 {
+-		trip = <&gpu6_active>;
+-		cooling-device = <&fan THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+-	};
+-};
+-
+-&gpu7_cooling_maps {
+-	map1 {
+-		trip = <&gpu7_active>;
+-		cooling-device = <&fan THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+-	};
+-};
+-
+-&gpu0_trips {
+-	gpu0_active: trip-active {
+-		temperature = <38000>;
+-		hysteresis = <2000>;
+-		type = "active";
+-	};
+-};
+-
+-&gpu1_trips {
+-	gpu1_active: trip-active {
+-		temperature = <38000>;
+-		hysteresis = <2000>;
+-		type = "active";
+-	};
+-};
+-
+-&gpu2_trips {
+-	gpu2_active: trip-active {
+-		temperature = <38000>;
+-		hysteresis = <2000>;
+-		type = "active";
+-	};
++&gpu {
++	status = "okay";
+ };
+ 
+-&gpu3_trips {
+-	gpu3_active: trip-active {
+-		temperature = <38000>;
+-		hysteresis = <2000>;
+-		type = "active";
++&gpu_opp_table {
++	/*
++	 * Additional speedbin for Adreno A33
++	 *   903000000	RPMH_REGULATOR_LEVEL_TURBO	ACD_LEVEL_TURBO(0x882a5ffd)
++	 *  1000000000	RPMH_REGULATOR_LEVEL_TURBO_L1	ACD_LEVEL_TURBO_L1(0x882a5ffd)
++	 *  1050000000	RPMH_REGULATOR_LEVEL_TURBO_L2	ACD_LEVEL_TURBO_L2(0x882a5ffd)
++	 */
++	opp-903000000 {
++		opp-hz = /bits/ 64 <903000000>;
++		opp-level = <RPMH_REGULATOR_LEVEL_TURBO>;
++		opp-peak-kBps = <14398437>;
++		qcom,opp-acd-level = <0x882a5ffd>;
+ 	};
+-};
+ 
+-&gpu4_trips {
+-	gpu4_active: trip-active {
+-		temperature = <38000>;
+-		hysteresis = <2000>;
+-		type = "active";
++	opp-1000000000 {
++		opp-hz = /bits/ 64 <1000000000>;
++		opp-level = <RPMH_REGULATOR_LEVEL_TURBO_L1>;
++		opp-peak-kBps = <16500000>;
++		qcom,opp-acd-level = <0x882a5ffd>;
+ 	};
+-};
+ 
+-&gpu5_trips {
+-	gpu5_active: trip-active {
+-		temperature = <38000>;
+-		hysteresis = <2000>;
+-		type = "active";
++	opp-1050000000 {
++		opp-hz = /bits/ 64 <1050000000>;
++		opp-level = <RPMH_REGULATOR_LEVEL_TURBO_L2>;
++		opp-peak-kBps = <16500000>;
++		qcom,opp-acd-level = <0x882a5ffd>;
+ 	};
+ };
+ 
+-&gpu6_trips {
+-	gpu6_active: trip-active {
+-		temperature = <38000>;
+-		hysteresis = <2000>;
+-		type = "active";
+-	};
+-
+-};
+-
+-&gpu7_trips {
+-	gpu7_active: trip-active {
+-		temperature = <38000>;
+-		hysteresis = <2000>;
+-		type = "active";
+-	};
++&gpu_zap_shader {
++	firmware-name = "qcom/sm8650/gen70900_zap.mbn";
+ };
+ 
+ &i2c3 {
+@@ -1016,6 +893,36 @@
+ 	};
+ };
+ 
++&i2c4 {
++	clock-frequency = <400000>;
++
++	status = "okay";
++
++	touchscreen@5d {
++		compatible = "goodix,gt911";
++		reg = <0x5d>;
++
++		interrupt-parent = <&tlmm>;
++		interrupts = <162 IRQ_TYPE_EDGE_FALLING>;
++
++		/*
++		 * goodix resets the controller at probe only when it has both
++		 * lines; without irq-gpios it reads the cold-powered chip before
++		 * it has booted and takes the IRQ trigger from a garbage config.
++		 */
++		irq-gpios = <&tlmm 162 GPIO_ACTIVE_HIGH>;
++		reset-gpios = <&tlmm 161 GPIO_ACTIVE_HIGH>;
++		VDDIO-supply = <&vreg_l14b_3p2>;
++		AVDD28-supply = <&vreg_l14b_3p2>;
++
++		touchscreen-size-x = <1440>;
++		touchscreen-size-y = <2560>;
++
++		pinctrl-0 = <&ts_reset_default>, <&ts_irq_default>;
++		pinctrl-names = "default";
++	};
++};
++
+ &i2c6 {
+ 	clock-frequency = <100000>;
+ 
+@@ -1053,6 +960,55 @@
+ 	};
+ };
+ 
++&i2c9 {
++	status = "okay";
++
++	/* Panel AVDD/AVEE */
++	regulator@3e {
++		compatible = "sgmicro,sgm3804";
++		reg = <0x3e>;
++
++		vin-supply = <&vph_pwr>;
++
++		pinctrl-0 = <&panel_pwr_active>;
++		pinctrl-names = "default";
++
++		sgm3804_pos: pos {
++			regulator-name = "panel-avdd";
++			regulator-min-microvolt = <5200000>;
++			regulator-max-microvolt = <5200000>;
++			regulator-active-discharge = <1>;
++			regulator-boot-on;
++			enable-gpios = <&tlmm 59 GPIO_ACTIVE_HIGH>;
++		};
++
++		sgm3804_neg: neg {
++			regulator-name = "panel-avee";
++			regulator-min-microvolt = <5200000>;
++			regulator-max-microvolt = <5200000>;
++			regulator-active-discharge = <1>;
++			regulator-boot-on;
++			enable-gpios = <&tlmm 58 GPIO_ACTIVE_HIGH>;
++		};
++	};
++
++	sy7758_bl: backlight@2e {
++		compatible = "silergy,sy7758";
++		reg = <0x2e>;
++
++		vdd-supply = <&sy7758_vdd33_reg>;
++		enable-gpios = <&tlmm 164 GPIO_ACTIVE_HIGH>;
++
++		pinctrl-0 = <&sy7758_default>;
++		pinctrl-names = "default";
++	};
++};
++
++/* ipa_fw_mem is deleted above; 7.3 points the (disabled) IPA node at it. */
++&ipa {
++	/delete-property/ memory-region;
++};
++
+ &iris {
+ 	status = "okay";
+ };
+@@ -1073,10 +1029,96 @@
+ 	status = "okay";
+ };
+ 
+-&pcie0 {
+-	wake-gpios = <&tlmm 96 GPIO_ACTIVE_HIGH>;
+-	perst-gpios = <&tlmm 94 GPIO_ACTIVE_LOW>;
++&mdss_dsi0 {
++	vdda-supply = <&vreg_l3i_1p2>;
++
++	qcom,master-dsi;
++	qcom,dual-dsi-mode;
++	qcom,sync-dual-dsi;
++
++	status = "okay";
++
++	display_panel: panel@0 {
++		compatible = "ayaneo,wt0630-2k";
++		reg = <0>;
++
++		vddio-supply = <&vreg_l12b_1p8>;
++		vci-supply = <&vreg_l13b_3p0>;
++		vdd-supply = <&vreg_l11b_1p2>;
++		avdd-supply = <&sgm3804_pos>;
++		avee-supply = <&sgm3804_neg>;
++
++		reset-gpios = <&tlmm 133 GPIO_ACTIVE_LOW>;
++		backlight = <&sy7758_bl>;
++		rotation = <90>;
++
++		pinctrl-0 = <&disp0_reset_n_active>, <&mdp_vsync_active>;
++		pinctrl-1 = <&disp0_reset_n_suspend>, <&mdp_vsync_suspend>;
++		pinctrl-names = "default", "sleep";
++
++		ports {
++			#address-cells = <1>;
++			#size-cells = <0>;
+ 
++			port@0 {
++				reg = <0>;
++
++				panel0_in_0: endpoint {
++					remote-endpoint = <&mdss_dsi0_out>;
++				};
++			};
++
++			port@1 {
++				reg = <1>;
++
++				panel0_in_1: endpoint {
++					remote-endpoint = <&mdss_dsi1_out>;
++				};
++			};
++		};
++	};
++};
++
++&mdss_dsi0_out {
++	remote-endpoint = <&panel0_in_0>;
++	data-lanes = <0 1 2 3>;
++};
++
++&mdss_dsi0_phy {
++	vdds-supply = <&vreg_l1i_0p88>;
++
++	status = "okay";
++};
++
++&mdss_dsi1 {
++	vdda-supply = <&vreg_l3i_1p2>;
++
++	qcom,dual-dsi-mode;
++	qcom,sync-dual-dsi;
++
++	assigned-clock-parents = <&mdss_dsi0_phy DSI_BYTE_PLL_CLK>,
++				 <&mdss_dsi0_phy DSI_PIXEL_PLL_CLK>;
++
++	status = "okay";
++};
++
++&mdss_dsi1_out {
++	remote-endpoint = <&panel0_in_1>;
++	data-lanes = <0 1 2 3>;
++};
++
++&mdss_dsi1_phy {
++	vdds-supply = <&vreg_l1i_0p88>;
++
++	status = "okay";
++};
++
++/*
++ * PERST# and WAKE# go on the Root Port: the PCI core takes WAKE# from the port node only
++ * (pci_configure_of_wake_gpio), so on the host bridge it never becomes a wake IRQ.
++ * WAKE# is open-drain, active low.
++ */
++&pcie0 {
+ 	pinctrl-0 = <&pcie0_default_state>;
+ 	pinctrl-names = "default";
+ 
+@@ -1084,6 +1126,9 @@
+ };
+ 
+ &pcieport0 {
++	wake-gpios = <&tlmm 96 GPIO_ACTIVE_LOW>;
++	reset-gpios = <&tlmm 94 GPIO_ACTIVE_LOW>;
++
+ 	wifi@0 {
+ 		compatible = "pci17cb,1107";
+ 		reg = <0x10000 0x0 0x0 0x0 0x0>;
+@@ -1108,9 +1153,6 @@
+ };
+ 
+ &pcie1 {
+-	wake-gpios = <&tlmm 99 GPIO_ACTIVE_HIGH>;
+-	perst-gpios = <&tlmm 97 GPIO_ACTIVE_LOW>;
+-
+ 	pinctrl-0 = <&pcie1_default_state>;
+ 	pinctrl-names = "default";
+ 
+@@ -1118,6 +1160,9 @@
+ };
+ 
+ &pcie1_port0 {
++	wake-gpios = <&tlmm 99 GPIO_ACTIVE_LOW>;
++	reset-gpios = <&tlmm 97 GPIO_ACTIVE_LOW>;
++
+ 	/* Renesas μPD720201 PCIe USB3.0 HOST CONTROLLER */
+ 	usb-controller@0 {
+ 		compatible = "pci1912,0014";
+@@ -1162,6 +1207,7 @@
+ 	pwm_fan_ctrl_active: pwm-fan-ctrl-active-state {
+ 		pins = "gpio9";
+ 		function = "func1";
++		output-low;
+ 		bias-disable;
+ 		power-source = <0>;
+ 		qcom,drive-strength = <PMIC_GPIO_STRENGTH_LOW>;
+@@ -1192,7 +1238,7 @@
+ 	multi-led {
+ 		color = <LED_COLOR_ID_RGB>;
+ 		function = LED_FUNCTION_STATUS;
+-		label = "Power Status";
++		label = "power-led";
+ 
+ 		#address-cells = <1>;
+ 		#size-cells = <0>;
+@@ -1219,6 +1265,22 @@
+ 	vdd3-supply = <&vreg_l5b_3p1>;
+ };
+ 
++&pmk8550_rtc {
++	nvmem-cells = <&rtc_offset>;
++	nvmem-cell-names = "offset";
++
++	/* the alarm is owned by the ADSP */
++	qcom,no-alarm;
++
++	status = "okay";
++};
++
++&pmk8550_sdam_2 {
++	rtc_offset: rtc-offset@bc {
++		reg = <0xbc 0x4>;
++	};
++};
++
+ &qup_i2c3_data_clk {
+ 	/* Use internal I2C pull-up */
+ 	bias-pull-up = <2200>;
+@@ -1230,6 +1292,38 @@
+ 
+ &qupv3_id_1 {
+ 	status = "okay";
++
++	uart13: serial@894000 {
++		compatible = "qcom,geni-uart";
++		reg = <0 0x00894000 0 0x4000>;
++		interrupts = <GIC_SPI 587 IRQ_TYPE_LEVEL_HIGH 0>;
++		clocks = <&gcc GCC_QUPV3_WRAP2_S5_CLK>;
++		clock-names = "se";
++		interconnects = <&clk_virt MASTER_QUP_CORE_2 QCOM_ICC_TAG_ALWAYS
++				 &clk_virt SLAVE_QUP_CORE_2 QCOM_ICC_TAG_ALWAYS>,
++				<&gem_noc MASTER_APPSS_PROC QCOM_ICC_TAG_ACTIVE_ONLY
++				 &config_noc SLAVE_QUP_2 QCOM_ICC_TAG_ACTIVE_ONLY>;
++		interconnect-names = "qup-core",
++				     "qup-config";
++		power-domains = <&rpmhpd RPMHPD_CX>;
++		operating-points-v2 = <&qup_opp_table_100mhz>;
++		pinctrl-0 = <&qup_uart13_default>;
++		pinctrl-names = "default";
++
++		status = "okay";
++
++		/*
++		 * The controller MCU, and the only thing on this port. Declaring it
++		 * binds ayaneo-serial-mcu to the UART instead of registering a tty.
++		 * ayaneo,xbox360-mode switches the MCU out of its direct-input
++		 * personality (4001:0428, no force feedback) into its Xbox 360 one
++		 * (045e:028e, driven by xpad, which has rumble).
++		 */
++		mcu {
++			compatible = "ayaneo,serial-mcu";
++			ayaneo,xbox360-mode;
++		};
++	};
+ };
+ 
+ &remoteproc_adsp {
+@@ -1273,6 +1367,11 @@
+ 	no-sdio;
+ 	no-mmc;
+ 
++	/* stock: level shifter, no external FB clock, so HS caps at 37.5 MHz */
++	max-sd-hs-hz = <37500000>;
++	/* stock pineapple dll-hsr-list */
++	qcom,dll-config = <0x0007442c>;
++
+ 	pinctrl-0 = <&sdc2_default>, <&sdc2_card_det_n>;
+ 	pinctrl-1 = <&sdc2_sleep>, <&sdc2_card_det_n>;
+ 	pinctrl-names = "default", "sleep";
+@@ -1285,6 +1384,24 @@
+ };
+ 
+ &swr1 {
++	/*
++	 * Class-H and HPH PCM transport. The stock Pocket S2 and Pocket FIT trees
++	 * are identical for audio; the port map and masks are theirs, the timing
++	 * comes from the S2's Android driver tables.
++	 */
++	qcom,pcm-ports-mask = <0x204>;
++	qcom,ssp-period = <6>;
++	qcom,ports-master-channel-mask = /bits/ 8 <0x00 0x03 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00>;
++	qcom,ports-sinterval =		/bits/ 16 <0x03 0x3f 0x1f 0x07 0x03 0xff 0xff 0x31 0x31 0xff 0xff 0xff>;
++	qcom,ports-offset1 =		/bits/ 8 <0x00 0x00 0x0b 0x09 0x01 0xff 0xff 0x00 0x00 0xff 0xff 0xff>;
++	qcom,ports-offset2 =		/bits/ 8 <0x00 0x00 0x0b 0x00 0x00 0xff 0xff 0x00 0x00 0xff 0xff 0xff>;
++	qcom,ports-hstart =		/bits/ 8 <0xff 0x03 0xff 0xff 0xff 0xff 0xff 0x00 0x00 0xff 0xff 0xff>;
++	qcom,ports-hstop =		/bits/ 8 <0xff 0x06 0xff 0xff 0xff 0xff 0xff 0x0f 0x0f 0xff 0xff 0xff>;
++	qcom,ports-word-length =	/bits/ 8 <0x01 0x07 0x04 0xff 0xff 0xff 0xff 0x18 0x18 0xff 0xff 0xff>;
++	qcom,ports-block-pack-mode =	/bits/ 8 <0xff 0x00 0x01 0xff 0xff 0xff 0xff 0x01 0x01 0xff 0xff 0xff>;
++	qcom,ports-block-group-count =	/bits/ 8 <0xff 0xff 0xff 0x01 0x03 0xff 0xff 0x00 0x00 0xff 0xff 0xff>;
++	qcom,ports-lane-control =	/bits/ 8 <0x01 0x00 0x00 0x00 0x00 0xff 0xff 0x01 0x01 0xff 0xff 0xff>;
++
+ 	status = "okay";
+ 
+ 	/* WCD9395 RX */
+@@ -1411,6 +1528,56 @@
+ 		bias-pull-up;
+ 	};
+ 
++	panel_pwr_active: panel-pwr-active-state {
++		pins = "gpio58", "gpio59";
++		function = "gpio";
++		drive-strength = <8>;
++		bias-pull-up;
++		output-high;
++	};
++
++	sy7758_default: sy7758-default-state {
++		pins = "gpio164";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	sy7758_vdd33: sy7758-vdd33-state {
++		pins = "gpio163";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	disp0_reset_n_active: disp0-reset-n-active-state {
++		pins = "gpio133";
++		function = "gpio";
++		drive-strength = <8>;
++		bias-disable;
++	};
++
++	disp0_reset_n_suspend: disp0-reset-n-suspend-state {
++		pins = "gpio133";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-pull-down;
++	};
++
++	mdp_vsync_active: mdp-vsync-active-state {
++		pins = "gpio86";
++		function = "mdp_vsync";
++		drive-strength = <2>;
++		bias-pull-down;
++	};
++
++	mdp_vsync_suspend: mdp-vsync-suspend-state {
++		pins = "gpio86";
++		function = "mdp_vsync";
++		drive-strength = <2>;
++		bias-pull-down;
++	};
++
+ 	upd720201_avdd33: upd720201-avdd33-state {
+ 		pins = "gpio123";
+ 		function = "gpio";
+@@ -1445,6 +1612,7 @@
+ 		function = "gpio";
+ 		drive-strength = <16>;
+ 		bias-disable;
++		output-low;
+ 	};
+ 
+ 	spkr_01_sd_n_active: spkr-01-sd-n-active-state {
+@@ -1452,6 +1620,23 @@
+ 		function = "gpio";
+ 		drive-strength = <16>;
+ 		bias-disable;
++		output-high;
++	};
++
++	ts_irq_default: ts-irq-active-state {
++		pins = "gpio162";
++		function = "gpio";
++		drive-strength = <8>;
++		bias-disable;
++		input-enable;
++	};
++
++	ts_reset_default: ts-reset-active-state {
++		pins = "gpio161";
++		function = "gpio";
++		drive-strength = <8>;
++		input-enable;
++		bias-pull-down;
+ 	};
+ 
+ 	wcd_default: wcd-reset-n-active-state {
+@@ -1467,6 +1652,22 @@
+ 		drive-strength = <8>;
+ 		bias-pull-down;
+ 	};
++
++	qup_uart13_default: qup-uart13-default-state {
++		/* TX, RX */
++		pins = "gpio22", "gpio23";
++		function = "qup2_se5";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	qup_uart13_sleep: qup-uart13-sleep-state {
++		/* TX, RX */
++		pins = "gpio22", "gpio23";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-pull-down;
++	};
+ };
+ 
+ &uart14 {

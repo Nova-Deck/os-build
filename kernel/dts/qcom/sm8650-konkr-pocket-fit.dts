@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Copyright (c) 2023, Linaro Limited
+ * Copyright (c) 2025, Kancy Joe <kancy2333@outlook.com>
+ */
+
+/*
+ * KONKR Pocket FIT: the AYANEO Pocket S2 board with a single-DSI 1080p panel and a
+ * ChipOne TDDI touch controller. Everything else, audio included, is the S2's.
+ */
+
+#include "sm8650-ayaneo-pocket-s2.dts"
+
+/ {
+	model = "KONKR Pocket FIT";
+	compatible = "konkr,pocket-fit", "qcom,sm8650";
+};
+
+/*
+ * Touchscreen: ChipOne ICNL9922C TDDI controller.
+ *
+ * Wiring taken verbatim from the stock Android devicetree
+ * (qupv3_1 i2c@a90000 -> mainline &i2c4, device @0x48):
+ *   - IRQ:   TLMM gpio162  (ts_irq_default pin state)
+ *   - reset: TLMM gpio161  (ts_reset_default pin state)
+ *   - power: shared with the panel rails (TDDI), so no dedicated supply.
+ *
+ * Properties use the vendor "chipone-tddi" binding to match the ported
+ * chipone_tddi driver (kernel/patches/0064).
+ */
+&i2c4 {
+	/delete-node/ touchscreen@5d;
+
+	touchscreen@48 {
+		compatible = "chipone-tddi";
+		reg = <0x48>;
+
+		interrupt-parent = <&tlmm>;
+		interrupts = <162 IRQ_TYPE_EDGE_FALLING>;
+
+		chipone,irq-gpio = <&tlmm 162 GPIO_ACTIVE_HIGH>;
+		chipone,rst-gpio = <&tlmm 161 GPIO_ACTIVE_HIGH>;
+		chipone,x-res = <1080>;
+		chipone,y-res = <1920>;
+
+		/* Runs off the panel rails: the driver sleeps and re-inits with the panel. */
+		panel = <&display_panel>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&ts_irq_default>, <&ts_reset_default>;
+
+		status = "okay";
+	};
+};
+
+/* One DSI link: the S2's dual-DSI pairing is undone and DSI1 stays off. */
+&display_panel {
+	compatible = "ayaneo,ar14-144hz";
+
+	/delete-node/ ports;
+
+	port {
+		panel0_in: endpoint {
+			remote-endpoint = <&mdss_dsi0_out>;
+		};
+	};
+};
+
+&mdss_dsi0 {
+	/delete-property/ qcom,master-dsi;
+	/delete-property/ qcom,dual-dsi-mode;
+	/delete-property/ qcom,sync-dual-dsi;
+};
+
+&mdss_dsi0_out {
+	remote-endpoint = <&panel0_in>;
+};
+
+&mdss_dsi1 {
+	/delete-property/ vdda-supply;
+	/delete-property/ qcom,dual-dsi-mode;
+	/delete-property/ qcom,sync-dual-dsi;
+
+	assigned-clock-parents = <&mdss_dsi1_phy DSI_BYTE_PLL_CLK>,
+				 <&mdss_dsi1_phy DSI_PIXEL_PLL_CLK>;
+
+	status = "disabled";
+};
+
+&mdss_dsi1_out {
+	/delete-property/ remote-endpoint;
+	/delete-property/ data-lanes;
+};
+
+&mdss_dsi1_phy {
+	/delete-property/ vdds-supply;
+
+	status = "disabled";
+};
+
+&remoteproc_adsp {
+	firmware-name = "qcom/sm8650/konkr/pf/adsp.mbn",
+			"qcom/sm8650/konkr/pf/adsp_dtb.mbn";
+};
+
+&remoteproc_cdsp {
+	firmware-name = "qcom/sm8650/konkr/pf/cdsp.mbn",
+			"qcom/sm8650/konkr/pf/cdsp_dtb.mbn";
+};
+
+/* stock sdc2_on is 16 mA on clk, cmd and data */
+&sdc2_default {
+	cmd-pins {
+		drive-strength = <16>;
+	};
+
+	data-pins {
+		drive-strength = <16>;
+	};
+};

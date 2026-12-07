@@ -394,6 +394,7 @@ LEPTON_FW_SRC       := packages/lepton-framework/build.sh packages/lepton-framew
 KERNEL_SRC := kernel/SOURCE.pin kernel/embed.list kernel/build.sh \
               $(wildcard kernel/*.config) \
               $(wildcard kernel/patches/*.patch) \
+              kernel/dts/upstream-boards.list \
               $(wildcard kernel/dts/qcom/*)
 
 # ...but the kernel keys off the CONTENT of that list, not its mtimes. git rewrites a file

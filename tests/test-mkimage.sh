@@ -23,6 +23,7 @@ GENCFG="$ROOT/installer/gen-grub-cfg.sh"
 MKIMAGE="$ROOT/installer/mkimage.sh"
 SHIPPED_GENCFG="$ROOT/boot/gen-grub-cfg.sh"
 DTS="$ROOT/kernel/dts/qcom"
+UPSTREAM="$ROOT/kernel/dts/upstream-boards.list"   # mainline boards shipped from the patched tree
 
 PASS=0; FAIL=0; SKIP=0; CASE=""
 ok()   { PASS=$((PASS+1)); printf '  ok   %s -- %s\n' "$CASE" "$1"; }
@@ -141,10 +142,12 @@ else
   grep -q '^set timeout=-1' "$cfg" && ok "the menu waits indefinitely, every boot" \
     || bad "the menu has a timeout — it would auto-boot a board nobody chose"
 
-  # Every dtb the config names must exist as a source .dts, or the entry is unbootable.
+  # Every dtb the config names must exist as a source .dts (ours, or a mainline board listed in
+  # kernel/dts/upstream-boards.list), or the entry is unbootable.
   missing=0
   while read -r d; do
-    [ -f "$DTS/$d.dts" ] || { bad "menuentry references $d.dtb, which has no .dts"; missing=1; }
+    [ -f "$DTS/$d.dts" ] || grep -qx "$d" "$UPSTREAM" \
+      || { bad "menuentry references $d.dtb, which has no .dts"; missing=1; }
   done < <(grep -o 'devicetree /dtbs/[^ ]*\.dtb' "$cfg" | sed 's|.*/||; s|\.dtb$||' | sort -u)
   [ "$missing" -eq 0 ] && ok "every referenced dtb has a source .dts"
 fi

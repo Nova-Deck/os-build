@@ -140,8 +140,8 @@ source_devices:
   # WHAT THE DEVICETREE CANNOT SAY is anything about the MCU itself. It has no devicetree node and
   # never will — it is a USB device, discovered by enumeration on that bus, so which downstream
   # port it lands on is board routing below the controller and appears in no .dts. That routing
-  # varies BETWEEN board families: the Pocket FIT declares an identical controller in
-  # sm8650-ayaneo-common.dtsi and has the pad on -1 with the MCU on -2, exactly reversed. So the
+  # varies BETWEEN board families: the Pocket FIT declares an identical controller (the Pocket S2
+  # tree it includes, patched by kernel/patches/1190) and has the pad on -1 with the MCU on -2, exactly reversed. So the
   # devicetree argument above is about the shared HOST, which is what makes one measured port
   # number good for all five boards — and it is not transferable past this family.
   #

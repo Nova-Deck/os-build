@@ -1,0 +1,5 @@
+# Board DTBs we ship straight from the pinned kernel tree, patched by kernel/patches/ rather
+# than carried in kernel/dts/qcom/. One basename per line (no .dtb). kernel/build.sh ships
+# these alongside the boards it discovers in kernel/dts/qcom/, and fails if one is missing
+# from the patched tree; boot/boards.map and the tests accept a DTB named here as shipped.
+sm8650-ayaneo-pocket-s2

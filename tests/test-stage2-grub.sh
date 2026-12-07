@@ -5,7 +5,8 @@
 # reason, so they drift silently:
 #
 #   boot/boards.map                              build-time catalog: id / menu name / dtb / bootargs
-#   kernel/dts/qcom/*.dts                        the DTBs that actually ship
+#   kernel/dts/qcom/*.dts                        the DTBs that actually ship, plus the mainline
+#   kernel/dts/upstream-boards.list              boards shipped from the patched kernel tree
 #   rootfs/overlay/usr/lib/novadeck/devices/*.conf   the identity the RUNNING system reports
 #
 # and then boot/gen-grub-cfg.sh turns the first into a grub.cfg whose per-slot cmdline has to match
@@ -24,6 +25,10 @@ DEVICES="$ROOT/rootfs/overlay/usr/lib/novadeck/devices"
 BOARDS="$ROOT/boot/boards.map"
 TABLE="$ROOT/image/partition-table.txt"
 DTS="$ROOT/kernel/dts/qcom"
+UPSTREAM="$ROOT/kernel/dts/upstream-boards.list"
+# The mainline boards shipped from the patched kernel tree: no .dts here, but a DTB all the same.
+mapfile -t UPSTREAM_DTBS < <(grep -vE '^[[:space:]]*(#|$)' "$UPSTREAM")
+shipped_dtb() { [ -f "$DTS/$1.dts" ] || printf '%s\n' "${UPSTREAM_DTBS[@]}" | grep -qx "$1"; }
 GEN="$ROOT/boot/gen-grub-cfg.sh"
 
 PASS=0; FAIL=0; SKIP=0; CASE=""
@@ -54,7 +59,7 @@ while IFS=$'\t' read -r id name dtb ba; do
   [ -n "$dtb" ] || { bad "$id has no DTB in the catalog"; continue; }
   pids["$id"]=1
   pdtbs["$dtb"]=1
-  [ -f "$DTS/$dtb.dts" ] && ok "$id -> $dtb.dts" || bad "$id names missing DTB $dtb.dts"
+  shipped_dtb "$dtb" && ok "$id -> $dtb" || bad "$id names missing DTB $dtb"
 done < "$BOARDS"
 [ "$ncat" -gt 0 ] && ok "$ncat boards in the catalog" || bad "the catalog is empty"
 
@@ -129,8 +134,7 @@ fi
 # RP6's top-dpad revision). Anything else ships a board nobody can boot.
 CASE="DTB -> menuentry"
 ndtb=0
-for dts in "$DTS"/*.dts; do
-  base=$(basename "$dts" .dts)
+for base in $(for d in "$DTS"/*.dts; do basename "$d" .dts; done) "${UPSTREAM_DTBS[@]}"; do
   ndtb=$((ndtb+1))
   if [ -n "${pdtbs[$base]:-}" ]; then
     ok "$base covered by a catalog row"

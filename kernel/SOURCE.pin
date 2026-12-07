@@ -569,7 +569,7 @@ git_commit: 5c986616994475d0e5f56f22dfddd2fadcd2c07b
 #   - Pocket S2 + Pocket FIT: 0810 (rewrite lpaif 7->2 and mask the WSA2 channels) is replaced
 #     by mainline's ayaneo,pocket-s2-sndcard (62dc2554d36d), which maps the stream onto the WSA2
 #     channels. Both boards are now that card with model SM8650-APS2 (set once, in
-#     sm8650-ayaneo-common.dtsi), so both load qcom/ayaneo-ps2/SM8650-APS2-tplg.bin — the
+#     sm8650-ayaneo-pocket-s2.dts, which the FIT includes), so both load qcom/ayaneo-ps2/SM8650-APS2-tplg.bin — the
 #     topology linux-firmware ships as qcom/sm8650/ayaneo/ps2/, installed under the name the
 #     kernel requests (qcom/<driver_name>/<model>-tplg.bin) by firmware/LINUX_FW.pin. Its WSA
 #     endpoint is HW_IF_TYPE 2; the qcom-firmwares copy it replaces said 7 (WSA2), which the
@@ -1261,8 +1261,8 @@ git_commit: 5c986616994475d0e5f56f22dfddd2fadcd2c07b
 #
 # THE ROSTER, and what each board can and cannot prove:
 #   Pocket ACE  qcs8550-ayaneo-pocketace  panel 0051 ayaneo,pocket-ace-panel   VIDEO mode
-#   Pocket S2   sm8650-ayaneo-ps2         panel 0066 ayaneo,wt0630-2k          VIDEO mode
-#   Pocket FIT  sm8650-konkr-pf           panel 0067 ayaneo,ar14-144hz         VIDEO mode
+#   Pocket S2   sm8650-ayaneo-pocket-s2   panel 0066 ayaneo,wt0630-2k          VIDEO mode
+#   Pocket FIT  sm8650-konkr-pocket-fit   panel 0067 ayaneo,ar14-144hz         VIDEO mode
 #   Pocket Max  sm8250-mangmi-pocket-max  panel 0058 mangmi,pocket-max-panel   COMMAND mode
 # Four of 21 boards and three SoCs; the other 17 are untested on every pin so far. Both DSI modes
 # on purpose — the deferred-scanout-release premise in 0515 is video-mode-specific, so the
@@ -1550,7 +1550,7 @@ git_commit: 5c986616994475d0e5f56f22dfddd2fadcd2c07b
 # It independently confirms 5200000 uV on both rails and the same tlmm 59=pos / 58=neg order we
 # already had, and it carries three properties this tree was missing, now added to all six nodes:
 #   vin-supply = <&vph_pwr>       the chip's input rail (label reachable on every board with an
-#                                 sgm3804: qcs8550-ayaneo-pocket-common.dtsi + sm8650-ayaneo-common.dtsi)
+#                                 sgm3804: qcs8550-ayaneo-pocket-common.dtsi + sm8650-ayaneo-pocket-s2.dts)
 #   regulator-active-discharge = <1>   restores the discharge bits our old driver wrote to reg 0x03
 #                                 unconditionally; upstream only writes them when DT asks
 #   regulator-boot-on             the rail can already be up at handoff (bootloader splash)

@@ -2,8 +2,8 @@
 # novadeck power-led — light the power-button RGB LED green while the system is up.
 #
 # Most boards carry an RGB LED behind the power button, wired to the PM8550 LPG and declared as a
-# `power_led` node in the shared dtsi (qcs8550-ayn-common, qcs8550-ayaneo-pocket-common,
-# sm8650-ayaneo-common). leds-qcom-lpg registers it as ONE multicolor device, /sys/class/leds/power-led.
+# node labelled power-led in the shared tree (qcs8550-ayn-common, qcs8550-ayaneo-pocket-common,
+# and mainline's sm8650-ayaneo-pocket-s2 via kernel/patches/1190). leds-qcom-lpg registers it as ONE multicolor device, /sys/class/leds/power-led.
 #
 # It ships dark, and not because anything is broken: a multicolor LED emits nothing until BOTH
 # halves are set. `brightness` is the master scale and `multi_intensity` is the per-channel mix,

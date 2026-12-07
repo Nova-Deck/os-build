@@ -69,6 +69,13 @@ cp "$KDIR_REPO"/dts/qcom/*.dtsi "$KDIR_REPO"/dts/qcom/*.dts "$QCOM_DTS"/
 BOARDS=()
 for dts in "$KDIR_REPO"/dts/qcom/*.dts; do BOARDS+=( "$(basename "${dts%.dts}")" ); done
 [ "${#BOARDS[@]}" -gt 0 ] || { echo "no board .dts in kernel/dts/qcom/" >&2; exit 1; }
+# ...plus the mainline boards we ship as patched (kernel/dts/upstream-boards.list). A bump that
+# renames or drops one must fail here, not ship a card whose menu entry names a missing DTB.
+while read -r b; do
+  [ -n "$b" ] && [[ $b != \#* ]] || continue
+  [ -f "$QCOM_DTS/$b.dts" ] || { echo "upstream board $b.dts is not in the pinned tree" >&2; exit 1; }
+  BOARDS+=( "$b" )
+done < "$KDIR_REPO/dts/upstream-boards.list"
 for b in "${BOARDS[@]}"; do
   grep -q "${b}\.dtb" "$QCOM_DTS/Makefile" \
     || echo "dtb-\$(CONFIG_ARCH_QCOM) += ${b}.dtb" >> "$QCOM_DTS/Makefile"

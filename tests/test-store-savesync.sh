@@ -300,7 +300,10 @@ def plugin_side(answer_text, take=True, delay=0.3):
         time.sleep(delay)
         if answer_text is not None:
             appid, index = names[0].split(".")[:2]
-            (spool / f"{appid}.{index}{ss.ANSWER_SUFFIX}").write_text(answer_text)
+            # As the plugin writes it (cli._WRITE_FILE: tmp, then mv), never empty-then-filled.
+            tmp = spool / f"{appid}.{index}{ss.ANSWER_SUFFIX}.tmp"
+            tmp.write_text(answer_text)
+            os.replace(tmp, spool / f"{appid}.{index}{ss.ANSWER_SUFFIX}")
     t = threading.Thread(target=go)
     t.start()
     return t

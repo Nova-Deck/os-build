@@ -156,7 +156,11 @@ def backend(answer, take=True, delay=0.05):
         if take and req.exists():
             req.unlink()
             if answer is not None:
-                ans.write_text(answer)
+                # As the plugin writes it (cli._WRITE_FILE: tmp, then mv): a bare write_text
+                # creates the file empty first, and an ask polling in that gap reads a Cancel.
+                tmp = ans.with_name(ans.name + ".tmp")
+                tmp.write_text(answer)
+                os.replace(tmp, ans)
     t = threading.Thread(target=run)
     t.start()
     return t

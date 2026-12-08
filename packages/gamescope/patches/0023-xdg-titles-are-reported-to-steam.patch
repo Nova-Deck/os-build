@@ -44,10 +44,10 @@ behind the ConVar.
 Not compiled on its own: validated by the overlay build of the full stack.
 
 diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
-index ca4e5bf..3eecbd1 100644
+index 1562eea..e94107b 100644
 --- a/src/steamcompmgr.cpp
 +++ b/src/steamcompmgr.cpp
-@@ -5063,12 +5063,20 @@ const char *get_win_display_name(steamcompmgr_win_t *window)
+@@ -5243,12 +5243,20 @@ const char *get_win_display_name(steamcompmgr_win_t *window)
  }
  
  
@@ -68,7 +68,7 @@ index ca4e5bf..3eecbd1 100644
  		// Always skip system tray icons and overlays
  		if ( win->isSysTrayIcon || win->isOverlay || win->isExternalOverlay )
  		{
-@@ -5224,7 +5232,23 @@ determine_and_apply_focus( global_focus_t *pFocus )
+@@ -5407,7 +5415,23 @@ determine_and_apply_focus( global_focus_t *pFocus )
  	for ( steamcompmgr_win_t *focusable_window : vecPossibleFocusWindows )
  	{
  		if ( focusable_window->type != steamcompmgr_win_type_t::XWAYLAND )
@@ -92,7 +92,7 @@ index ca4e5bf..3eecbd1 100644
  
  		// Exclude windows that are useless (1x1), skip taskbar + pager or override redirect windows
  		// from the reported focusable windows to Steam.
-@@ -7060,6 +7084,11 @@ handle_property_notify(xwayland_ctx_t *ctx, XPropertyEvent *ev)
+@@ -7391,6 +7415,11 @@ handle_property_notify(xwayland_ctx_t *ctx, XPropertyEvent *ev)
  		get_prop( ctx, ctx->root, ctx->atoms.gamescopeCtrlAppIDAtom, vecFocuscontrolAppIDs );
  		MakeFocusDirty();
  	}
@@ -104,7 +104,7 @@ index ca4e5bf..3eecbd1 100644
  	if (ev->atom == ctx->atoms.gamescopeCtrlWindowAtom )
  	{
  		ctx->focusControlWindow = get_prop( ctx, ctx->root, ctx->atoms.gamescopeCtrlWindowAtom, None );
-@@ -9111,6 +9140,7 @@ void init_xwayland_ctx(uint32_t serverId, gamescope_xwayland_server_t *xwayland_
+@@ -9719,6 +9748,7 @@ void init_xwayland_ctx(uint32_t serverId, gamescope_xwayland_server_t *xwayland_
  	ctx->atoms.gamescopeFocusedAppGfxAtom = XInternAtom( ctx->dpy, "GAMESCOPE_FOCUSED_APP_GFX", false );
  	ctx->atoms.gamescopeFocusedWindowAtom = XInternAtom( ctx->dpy, "GAMESCOPE_FOCUSED_WINDOW", false );
  	ctx->atoms.gamescopeCtrlAppIDAtom = XInternAtom(ctx->dpy, "GAMESCOPECTRL_BASELAYER_APPID", false);
@@ -113,10 +113,10 @@ index ca4e5bf..3eecbd1 100644
  	ctx->atoms.WMChangeStateAtom = XInternAtom(ctx->dpy, "WM_CHANGE_STATE", false);
  	ctx->atoms.gamescopeInputCounterAtom = XInternAtom(ctx->dpy, "GAMESCOPE_INPUT_COUNTER", false);
 diff --git a/src/steamcompmgr_shared.hpp b/src/steamcompmgr_shared.hpp
-index c344d10..5771d19 100644
+index 9352283..cce9b36 100644
 --- a/src/steamcompmgr_shared.hpp
 +++ b/src/steamcompmgr_shared.hpp
-@@ -115,6 +115,9 @@ struct steamcompmgr_win_t {
+@@ -130,6 +130,9 @@ struct steamcompmgr_win_t {
  	uint32_t inputFocusMode = 0;
  	uint32_t appID = 0;
  	uint32_t steamAppID = 0;
@@ -127,10 +127,10 @@ index c344d10..5771d19 100644
  	bool isExternalOverlay = false;
  	// mangoapp keeps the property but zeroes it while hidden.
 diff --git a/src/wlserver.cpp b/src/wlserver.cpp
-index 3d7d123..644099e 100644
+index b0a7fdf..39e7d90 100644
 --- a/src/wlserver.cpp
 +++ b/src/wlserver.cpp
-@@ -78,8 +78,10 @@
+@@ -81,8 +81,10 @@
  
  #include <algorithm>
  #include <cfloat>
@@ -141,8 +141,8 @@ index 3d7d123..644099e 100644
  
  static LogScope wl_log("wlserver");
  
-@@ -1999,6 +2001,30 @@ void xdg_toplevel_new(struct wl_listener *listener, void *data)
- {
+@@ -2163,6 +2165,30 @@ static void waylandy_surface_destroy(struct wl_listener *listener, void *data) {
+ 		wlserver_surface->xdg_surface = nullptr;
  }
  
 +// Lepton's Android guest draws from a podman container, outside Steam's reaper tree, so
@@ -172,7 +172,7 @@ index 3d7d123..644099e 100644
  wlserver_xdg_surface_info* waylandy_type_surface_new(struct wl_client *client, struct wlr_surface *surface)
  {
  	wlserver_wl_surface_info *wlserver_surface = get_wl_surface_info(surface);
-@@ -2021,6 +2047,8 @@ wlserver_xdg_surface_info* waylandy_type_surface_new(struct wl_client *client, s
+@@ -2185,6 +2211,8 @@ wlserver_xdg_surface_info* waylandy_type_surface_new(struct wl_client *client, s
  		pid_t nPid = 0;
  		wl_client_get_credentials( client, &nPid, nullptr, nullptr );
  		window->appID = gamescope::Process::GetAppIdFromPid( nPid );
@@ -181,7 +181,7 @@ index 3d7d123..644099e 100644
  	}
  	window->_window_types.emplace<steamcompmgr_xdg_win_t>();
  
-@@ -3229,6 +3257,34 @@ static void apply_touchscreen_orientation(GamescopePanelOrientation orientation,
+@@ -3804,6 +3832,34 @@ static void apply_touchscreen_orientation(GamescopePanelOrientation orientation,
  	*y = ty;
  }
  
@@ -216,7 +216,7 @@ index 3d7d123..644099e 100644
  void wlserver_touchmotion( double x, double y, int touch_id, uint32_t time, bool bAlwaysWarpCursor, gamescope::IBackendConnector* connector )
  {
  	assert( wlserver_is_lock_held() );
-@@ -3259,7 +3315,7 @@ void wlserver_touchmotion( double x, double y, int touch_id, uint32_t time, bool
+@@ -3834,7 +3890,7 @@ void wlserver_touchmotion( double x, double y, int touch_id, uint32_t time, bool
  		trackpad_dx = tx - wlserver.mouse_surface_cursorx;
  		trackpad_dy = ty - wlserver.mouse_surface_cursory;
  
@@ -225,7 +225,7 @@ index 3d7d123..644099e 100644
  
  		if ( eMode == gamescope::TouchClickModes::Passthrough )
  		{
-@@ -3310,7 +3366,7 @@ void wlserver_touchdown( double x, double y, int touch_id, uint32_t time, gamesc
+@@ -3885,7 +3941,7 @@ void wlserver_touchdown( double x, double y, int touch_id, uint32_t time, gamesc
  		tx *= focusedWindowScaleX;
  		ty *= focusedWindowScaleY;
  
@@ -235,10 +235,10 @@ index 3d7d123..644099e 100644
  		if ( eMode == gamescope::TouchClickModes::Passthrough )
  		{
 diff --git a/src/xwayland_ctx.hpp b/src/xwayland_ctx.hpp
-index 7b39ecb..33de3fe 100644
+index a5e7f3b..efbec15 100644
 --- a/src/xwayland_ctx.hpp
 +++ b/src/xwayland_ctx.hpp
-@@ -152,6 +152,7 @@ struct xwayland_ctx_t final : public gamescope::IWaitable
+@@ -159,6 +159,7 @@ struct xwayland_ctx_t final : public gamescope::IWaitable
  		Atom gamescopeFocusedAppAtom;
  		Atom gamescopeFocusedAppGfxAtom;
  		Atom gamescopeCtrlAppIDAtom;

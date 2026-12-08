@@ -40,6 +40,7 @@ root (the `gamescope/` checkout inside makepkg's `$srcdir`) by
 0048-autohdr-the-autohdr-colour-provider.patch    (built by ../PKGBUILD into libnovadeck-autohdr.so.2)
 0049-autohdr-shape-the-curve-with-the-hdr-input-gain.patch
 0050-autohdr-rewind-the-atomic-request-between-scanout-attempts.patch
+0051-steamcompmgr-sharp-runs-sgsr.patch
 ```
 
 `0008`-`0013` are **retired** (see below). The numbering is kept as-is rather than compacted, so
@@ -331,6 +332,11 @@ patch keeps them on across a composited frame rather than toggling. The runtime 
 convar `drm_output_luts` (default on); set it explicitly (`gamescopectl drm_output_luts 0`), since
 a bare convar name *sets it false*.
 
+**Re-rolled onto 3.17.1.** 3.17.1 makes a screen-sleep commit synchronous (`flags &=
+~DRM_MODE_ATOMIC_NONBLOCK`) inside the connector block this patch rewrites, so that hunk lost its
+context. The re-roll keeps both: `bSleep` is still the patch's one early `const`, and the sleep
+commit stays blocking, which 3.17.1's logind sleep hook waits on.
+
 `0022` — **RETIRED 2026-09-30, and the number stays unused.** It deferred a match on Steam's own
 window (`769`) in `pick_primary_focus_and_override()` so a native-Wayland title published later in
 `GAMESCOPECTRL_BASELAYER_APPID` could take focus. It **hid the Quick Access menu and the Steam
@@ -494,6 +500,21 @@ whose DPU has plane LUTs may declare one (`tests/test-display-profile.sh` enforc
   leaves its whole allocation in the request, so the next attempt or the composition fallback
   inherited its properties (COLOR_PIPELINE on a plane now carrying something else). Armada's
   AutoHDR (PR #753) rewinds the same way.
+
+`0047` and `0023` were regenerated for 3.17.1 with no change to the lines they add or remove:
+3.17.1 gave the `FrameInfo_t::Layer_t` fields default values (`0047`'s context), and `0023`'s
+`wlserver.cpp` hunk had drifted to fuzz 1.
+
+`0051` (ours) — **Steam's Sharp filter runs SGSR.** Our client runs as a Steam Deck, and a Deck
+client writes FSR (2) to `GAMESCOPE_NEW_SCALING_FILTER` for Sharp; a Steam Frame client writes SGSR
+(5) for the same choice. SGSR is upstream since 3.17.0 (`85438372`): one twelve-tap pass plus RCAS,
+measured upstream at 680 us against FSR's 925 us per 720p-to-1080p frame. `SteamScalingFilter()`
+maps the client's FSR to SGSR in that one handler, so the QAM, the Sharpness slider and per-game
+settings all keep working. `ResolveUpscaleFilter()` still gives an HDR game FSR and YCbCr input
+linear, and the `scaling_filter fsr` command still reaches FSR for an A/B on one device. Unit test:
+`tests/test_upscale.cpp` (`[upscale]`); our PKGBUILD builds without tests, so run it on a tree
+carrying the stack. Open for HW: `GAMESCOPE_FSR_FEEDBACK` reports only real FSR, so it reads 0
+while Sharp runs SGSR.
 
 Drop the patch files here with those exact names (or rename and update `source.pin`'s
 `patches:` line). **Until a declared patch is present, `make overlay` / `make base` fail fast**

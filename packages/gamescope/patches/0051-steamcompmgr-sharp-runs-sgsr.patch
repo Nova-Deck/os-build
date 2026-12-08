@@ -1,0 +1,75 @@
+From: Philippe Simons <simons.philippe@gmail.com>
+Subject: [PATCH] steamcompmgr: Sharp runs SGSR
+
+Steam's Sharp scaling filter reaches GAMESCOPE_NEW_SCALING_FILTER as FSR
+unless the client runs as a Steam Frame, which writes SGSR (5) for the
+same choice. Ours runs as a Steam Deck, so Sharp got EASU + RCAS even
+though SGSR, the single pass sized for Adreno, has been in the tree
+since 3.17.0.
+
+Map the client's FSR to SGSR in the one handler Steam writes through.
+ResolveUpscaleFilter still gives an HDR game FSR and YCbCr input linear,
+the Sharpness slider still drives RCAS, and the scaling_filter command
+still reaches FSR itself, so the two stay comparable on one device.
+---
+diff --git a/src/main.hpp b/src/main.hpp
+index dc9d059..754bc10 100644
+--- a/src/main.hpp
++++ b/src/main.hpp
+@@ -72,6 +72,19 @@ static constexpr GamescopeUpscaleFilter ResolveUpscaleFilter( GamescopeUpscaleFi
+     return bYcbcr ? GamescopeUpscaleFilter::LINEAR : GamescopeUpscaleFilter::FSR;
+ }
+ 
++// GAMESCOPE_NEW_SCALING_FILTER as Steam writes it. Steam asks for FSR when the user picks Sharp
++// unless it runs as a Steam Frame, where it asks for SGSR. Every GPU this build runs on is an
++// Adreno, so Sharp runs SGSR here too; ResolveUpscaleFilter still gives HDR its FSR. The
++// scaling_filter command keeps FSR reachable. No value: Steam wrote something this build lacks.
++static constexpr std::optional<GamescopeUpscaleFilter> SteamScalingFilter( uint32_t uWire )
++{
++    if ( uWire > uint32_t( GamescopeUpscaleFilter::SGSR ) )
++        return std::nullopt;
++    if ( GamescopeUpscaleFilter( uWire ) == GamescopeUpscaleFilter::FSR )
++        return GamescopeUpscaleFilter::SGSR;
++    return GamescopeUpscaleFilter( uWire );
++}
++
+ static constexpr bool DoesHardwareSupportUpscaleFilter( GamescopeUpscaleFilter eFilter )
+ {
+     // Could do nearest someday... AMDGPU DC supports custom tap placement to an extent.
+diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
+index 1901b78..98c8a98 100644
+--- a/src/steamcompmgr.cpp
++++ b/src/steamcompmgr.cpp
+@@ -7910,11 +7910,12 @@ handle_property_notify(xwayland_ctx_t *ctx, XPropertyEvent *ev)
+ 	{
+ 		uint32_t uScalingFilter = get_prop( ctx, ctx->root, ctx->atoms.gamescopeNewScalingFilter, 0 );
+ 
+-		if ( uScalingFilter > uint32_t( GamescopeUpscaleFilter::SGSR ) )
++		const std::optional<GamescopeUpscaleFilter> oFilter = SteamScalingFilter( uScalingFilter );
++		if ( !oFilter )
+ 			xwm_log.errorf( "Unknown scaling filter %u, keeping %u", uScalingFilter, uint32_t( g_wantedUpscaleFilter ) );
+-		else if ( g_wantedUpscaleFilter != GamescopeUpscaleFilter( uScalingFilter ) )
++		else if ( g_wantedUpscaleFilter != *oFilter )
+ 		{
+-			g_wantedUpscaleFilter = GamescopeUpscaleFilter( uScalingFilter );
++			g_wantedUpscaleFilter = *oFilter;
+ 			hasRepaint = true;
+ 		}
+ 	}
+diff --git a/tests/test_upscale.cpp b/tests/test_upscale.cpp
+index 6161c61..a86908a 100644
+--- a/tests/test_upscale.cpp
++++ b/tests/test_upscale.cpp
+@@ -66,3 +66,12 @@ TEST_CASE("GetUpscaleSettings", "[upscale]") {
+ 		REQUIRE( settings.eScaler == GamescopeUpscaleScaler::AUTO );
+ 	}
+ }
++
++TEST_CASE("Steam's Sharp request runs SGSR", "[upscale]") {
++	REQUIRE( SteamScalingFilter( uint32_t( GamescopeUpscaleFilter::FSR ) ) == GamescopeUpscaleFilter::SGSR );
++	REQUIRE( SteamScalingFilter( uint32_t( GamescopeUpscaleFilter::SGSR ) ) == GamescopeUpscaleFilter::SGSR );
++	for ( auto eFilter : { GamescopeUpscaleFilter::LINEAR, GamescopeUpscaleFilter::NEAREST, GamescopeUpscaleFilter::NIS, GamescopeUpscaleFilter::PIXEL } )
++		REQUIRE( SteamScalingFilter( uint32_t( eFilter ) ) == eFilter );
++	REQUIRE_FALSE( SteamScalingFilter( uint32_t( GamescopeUpscaleFilter::SGSR ) + 1 ).has_value() );
++	REQUIRE_FALSE( SteamScalingFilter( uint32_t( GamescopeUpscaleFilter::FROM_VIEW ) ).has_value() );
++}

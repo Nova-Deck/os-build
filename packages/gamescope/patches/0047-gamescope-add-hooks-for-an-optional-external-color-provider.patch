@@ -29,10 +29,10 @@ RE-ROLLED from armada PR #843 (gamescope 0035) onto novadeck's stack:
   selection is new in drm_set_plane_luts().
 ---
 diff --git a/src/Backends/DRMBackend.cpp b/src/Backends/DRMBackend.cpp
-index 75d493f8..1f8b5153 100644
+index dbcb80c..0d13003 100644
 --- a/src/Backends/DRMBackend.cpp
 +++ b/src/Backends/DRMBackend.cpp
-@@ -57,6 +57,8 @@
+@@ -59,6 +59,8 @@
  #include "libdisplay-info/edid.h"
  #include "wlr_end.hpp"
  
@@ -41,7 +41,7 @@ index 75d493f8..1f8b5153 100644
  #include "gamescope-control-protocol.h"
  
  extern int g_nPreferredOutputWidth;
-@@ -144,8 +146,8 @@ struct drm_t {
+@@ -146,8 +148,8 @@ struct drm_t {
  		std::shared_ptr<gamescope::BackendBlob> output_lut3d;
  		bool output_luts_applied = false;
  		// AMD plane property blobs, or colorop DATA blobs when bPlaneLuts
@@ -52,7 +52,7 @@ index 75d493f8..1f8b5153 100644
  		amdgpu_transfer_function output_tf = AMDGPU_TRANSFER_FUNCTION_DEFAULT;
  		// The CRTC CTM we drive so a scanned-out frame is still colour managed.
  		// Held here, rather than rebuilt at use, so the blob outlives the request
-@@ -2136,6 +2138,8 @@ struct LiftoffStateCacheEntry
+@@ -2160,6 +2162,8 @@ struct LiftoffStateCacheEntry
  		GamescopeAppTextureColorspace colorspace;
  		AlphaBlendingMode_t eAlphaBlendingMode;
  		bool applyColorMgmt;
@@ -61,7 +61,7 @@ index 75d493f8..1f8b5153 100644
  	} layerState[ k_nMaxLayers ];
  
  	bool operator == (const LiftoffStateCacheEntry& entry) const
-@@ -2165,6 +2169,7 @@ struct LiftoffStateCacheEntryKasher
+@@ -2189,6 +2193,7 @@ struct LiftoffStateCacheEntryKasher
  			hash_combine(hash, k.layerState[i].colorRange);
  			hash_combine(hash, k.layerState[i].colorspace);
  			hash_combine(hash, k.layerState[i].eAlphaBlendingMode);
@@ -69,7 +69,7 @@ index 75d493f8..1f8b5153 100644
  		}
  
  		return hash;
-@@ -2325,7 +2330,9 @@ static int drm_set_plane_luts( struct drm_t *drm, const FrameInfo_t *frameInfo )
+@@ -2349,7 +2354,9 @@ static int drm_set_plane_luts( struct drm_t *drm, const FrameInfo_t *frameInfo )
  			continue;
  
  		// Not a layout failure, so kept out of the liftoff state cache.
@@ -80,7 +80,7 @@ index 75d493f8..1f8b5153 100644
  		if ( !drm->pending.shaperlut_id[ uEOTF ] || !drm->pending.lut3d_id[ uEOTF ] )
  			return -EAGAIN;
  
-@@ -2401,6 +2408,7 @@ LiftoffStateCacheEntry FrameInfoToLiftoffStateCacheEntry( struct drm_t *drm, con
+@@ -2425,6 +2432,7 @@ LiftoffStateCacheEntry FrameInfoToLiftoffStateCacheEntry( struct drm_t *drm, con
  		}
  		entry.layerState[i].eAlphaBlendingMode = frameInfo->layers.get( i ).eAlphaBlendingMode;
  		entry.layerState[i].applyColorMgmt = frameInfo->layers.get( i ).applyColorMgmt;
@@ -88,7 +88,7 @@ index 75d493f8..1f8b5153 100644
  	}
  
  	return entry;
-@@ -3347,7 +3355,9 @@ drm_prepare_liftoff( struct drm_t *drm, const struct FrameInfo_t *frameInfo, boo
+@@ -3374,7 +3382,9 @@ drm_prepare_liftoff( struct drm_t *drm, const struct FrameInfo_t *frameInfo, boo
  		.timeout_ns = std::numeric_limits<int64_t>::max()
  	};
  
@@ -99,7 +99,7 @@ index 75d493f8..1f8b5153 100644
  
  	// The NVIDIA 555 series drivers started advertising DRM_CAP_SYNCOBJ, but do
  	// not support IN_FENCE_FD. However, there is no way to hide the IN_FENCE_FD
-@@ -3920,7 +3930,7 @@ static bool drm_update_plane_luts(struct drm_t *drm)
+@@ -3951,7 +3961,7 @@ static bool drm_update_plane_luts(struct drm_t *drm)
  	static constexpr uint32_t k_nLut3DSize = s_nLutEdgeSize3d * s_nLutEdgeSize3d * s_nLutEdgeSize3d;
  	auto ToLut32 = []( uint16_t val ) { return uint32_t( val ) * 0x10001u; };
  
@@ -108,7 +108,7 @@ index 75d493f8..1f8b5153 100644
  	{
  		const gamescope_color_mgmt_luts &luts = g_ColorMgmtLuts[e];
  		drm->pending.shaperlut_id[e] = nullptr;
-@@ -5024,6 +5034,19 @@ namespace gamescope
+@@ -5079,6 +5089,19 @@ namespace gamescope
  			return g_DRM.pending.output_degamma && g_DRM.pending.output_lut3d;
  		}
  
@@ -129,10 +129,10 @@ index 75d493f8..1f8b5153 100644
  		{
  			// The kernel exposes DPU_3D_LUT only where the DSPP LUT blocks are driven.
 diff --git a/src/backend.h b/src/backend.h
-index d14ea313..076ecf33 100644
+index f85ebb1..1ee9d6c 100644
 --- a/src/backend.h
 +++ b/src/backend.h
-@@ -347,6 +347,8 @@ namespace gamescope
+@@ -349,6 +349,8 @@ namespace gamescope
          virtual bool SupportsOutputLUTs() const { return false; }
          // An output LUT pair exists; it may be one frame behind the color management state.
          virtual bool OutputLUTsReady() const { return false; }
@@ -142,7 +142,7 @@ index d14ea313..076ecf33 100644
  		inline bool SupportsFormat( uint32_t uDrmFormat ) const
  		{
 diff --git a/src/color_helpers.cpp b/src/color_helpers.cpp
-index 14b7b718..62a9eed4 100644
+index 14b7b71..62a9eed 100644
 --- a/src/color_helpers.cpp
 +++ b/src/color_helpers.cpp
 @@ -805,6 +805,14 @@ void calcColorTransform( lut1d_t * pShaper, int nLutSize1d,
@@ -161,7 +161,7 @@ index 14b7b718..62a9eed4 100644
                      destColorLinear = vMultLinear * destColorLinear;
  
 diff --git a/src/color_helpers.h b/src/color_helpers.h
-index b9b16b3a..ce0bb533 100644
+index b9b16b3..ce0bb53 100644
 --- a/src/color_helpers.h
 +++ b/src/color_helpers.h
 @@ -1,5 +1,7 @@
@@ -196,7 +196,7 @@ index b9b16b3a..ce0bb533 100644
  	{
 diff --git a/src/color_provider.glsl b/src/color_provider.glsl
 new file mode 100644
-index 00000000..173f062f
+index 0000000..173f062
 --- /dev/null
 +++ b/src/color_provider.glsl
 @@ -0,0 +1,16 @@
@@ -218,7 +218,7 @@ index 00000000..173f062f
 +#endif
 diff --git a/src/color_provider.h b/src/color_provider.h
 new file mode 100644
-index 00000000..b8e29c5f
+index 0000000..b8e29c5
 --- /dev/null
 +++ b/src/color_provider.h
 @@ -0,0 +1,233 @@
@@ -457,7 +457,7 @@ index 00000000..b8e29c5f
 +}
 diff --git a/src/gamescope-color-provider.h b/src/gamescope-color-provider.h
 new file mode 100644
-index 00000000..9af190ec
+index 0000000..9af190e
 --- /dev/null
 +++ b/src/gamescope-color-provider.h
 @@ -0,0 +1,122 @@
@@ -584,7 +584,7 @@ index 00000000..9af190ec
 +
 +#endif
 diff --git a/src/rendervulkan.cpp b/src/rendervulkan.cpp
-index 1549df9b..c32c2ff7 100644
+index 64077bd..c1e5988 100644
 --- a/src/rendervulkan.cpp
 +++ b/src/rendervulkan.cpp
 @@ -33,6 +33,7 @@
@@ -605,7 +605,7 @@ index 1549df9b..c32c2ff7 100644
  	for (auto& texture : m_boundTextures)
  		texture = nullptr;
  
-@@ -4798,6 +4802,8 @@ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamesco
+@@ -4807,6 +4811,8 @@ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamesco
  	for (uint32_t i = 0; i < EOTF_Count; i++)
  		cmdBuffer->bindColorMgmtLuts(i, frameInfo->shaperLut[i], frameInfo->lut3D[i]);
  
@@ -614,7 +614,7 @@ index 1549df9b..c32c2ff7 100644
  	if ( frameInfo->useFSRLayer0 || frameInfo->useSGSRLayer0 )
  	{
  		uint32_t inputX = frameInfo->layers.get( 0 ).tex->width();
-@@ -5025,7 +5031,8 @@ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamesco
+@@ -5038,7 +5044,8 @@ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamesco
  				cmdBuffer->uploadConstants<BlitPushData_t>(constants);
  			}
  
@@ -625,10 +625,10 @@ index 1549df9b..c32c2ff7 100644
  
  			cmdBuffer->bindPipeline(g_device.pipeline( ycbcr ? SHADER_TYPE_RGB_TO_NV12 : SHADER_TYPE_BLIT, 1, 0, 0, GAMESCOPE_APP_TEXTURE_COLORSPACE_SRGB, EOTF_Count ));
 diff --git a/src/rendervulkan.hpp b/src/rendervulkan.hpp
-index da75a767..ca29ceb9 100644
+index 63e60aa..3bf21e6 100644
 --- a/src/rendervulkan.hpp
 +++ b/src/rendervulkan.hpp
-@@ -297,8 +297,8 @@ struct FrameInfo_t
+@@ -298,8 +298,8 @@ struct FrameInfo_t
  	BlurMode blurLayer0;
  	int blurRadius;
  
@@ -639,15 +639,15 @@ index da75a767..ca29ceb9 100644
  
  	bool allowVRR;
  	// Content identical to the previous present, eg. an adaptive sync idle hold.
-@@ -327,6 +327,7 @@ struct FrameInfo_t
+@@ -330,6 +330,7 @@ struct FrameInfo_t
  		GamescopeUpscaleFilter filter = GamescopeUpscaleFilter::LINEAR;
  
- 		bool blackBorder;
+ 		bool blackBorder = false;
 +		bool colorProvider = false;
- 		bool applyColorMgmt; // drm only
+ 		bool applyColorMgmt = false; // drm only
  
  		AlphaBlendingMode_t eAlphaBlendingMode = ALPHA_BLENDING_MODE_PREMULTIPLIED;
-@@ -505,6 +506,7 @@ using mat3x4 = std::array<std::array<float, 4>, 3>;
+@@ -510,6 +511,7 @@ using mat3x4 = std::array<std::array<float, 4>, 3>;
  
  struct gamescope_color_mgmt_t
  {
@@ -655,7 +655,7 @@ index da75a767..ca29ceb9 100644
  	bool enabled;
  	uint32_t externalDirtyCtr;
  	nightmode_t nightmode;
-@@ -584,7 +586,7 @@ struct gamescope_color_mgmt_tracker_t
+@@ -589,7 +591,7 @@ struct gamescope_color_mgmt_tracker_t
  };
  
  extern gamescope_color_mgmt_tracker_t g_ColorMgmt;
@@ -665,7 +665,7 @@ index da75a767..ca29ceb9 100644
  // See the definition in steamcompmgr.cpp. nullopt = the colour transform cannot be
  // handed to display hardware, so the frame has to be composited.
 diff --git a/src/shaders/composite.h b/src/shaders/composite.h
-index ff916926..155b139c 100644
+index ff91692..155b139 100644
 --- a/src/shaders/composite.h
 +++ b/src/shaders/composite.h
 @@ -1,4 +1,5 @@
@@ -705,7 +705,7 @@ index ff916926..155b139c 100644
      return color;
  }
 diff --git a/src/shaders/descriptor_set_constants.h b/src/shaders/descriptor_set_constants.h
-index e81b006d..5bac416d 100644
+index e81b006..5bac416 100644
 --- a/src/shaders/descriptor_set_constants.h
 +++ b/src/shaders/descriptor_set_constants.h
 @@ -9,6 +9,7 @@
@@ -718,7 +718,7 @@ index e81b006d..5bac416d 100644
  
  #endif
 diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
-index d1f22fa3..18f1c62b 100644
+index 3d8520a..1901b78 100644
 --- a/src/steamcompmgr.cpp
 +++ b/src/steamcompmgr.cpp
 @@ -94,6 +94,7 @@
@@ -729,7 +729,7 @@ index d1f22fa3..18f1c62b 100644
  #include "Script/Script.h"
  #include "refresh_rate.h"
  #include "commit.h"
-@@ -164,7 +165,7 @@ static gamescope_color_mgmt_luts g_ColorMgmtLutsOverride[ EOTF_Count ];
+@@ -167,7 +168,7 @@ static gamescope_color_mgmt_luts g_ColorMgmtLutsOverride[ EOTF_Count ];
  std::atomic<std::shared_ptr<lut3d_t>> g_ColorMgmtLooks[EOTF_Count];
  
  
@@ -738,7 +738,7 @@ index d1f22fa3..18f1c62b 100644
  
  gamescope_color_mgmt_luts g_ScreenshotColorMgmtLuts[ EOTF_Count ];
  gamescope_color_mgmt_luts g_ScreenshotColorMgmtLutsHDR[ EOTF_Count ];
-@@ -346,9 +347,10 @@ static const gamescope_color_mgmt_t k_ScreenshotColorMgmtHDR =
+@@ -349,9 +350,10 @@ static const gamescope_color_mgmt_t k_ScreenshotColorMgmtHDR =
  static void
  create_color_mgmt_luts(
  	const gamescope_color_mgmt_t& newColorMgmt,
@@ -751,7 +751,7 @@ index d1f22fa3..18f1c62b 100644
  {
  	const displaycolorimetry_t& displayColorimetry = newColorMgmt.displayColorimetry;
  	const displaycolorimetry_t& outputEncodingColorimetry = newColorMgmt.outputEncodingColorimetry;
-@@ -359,7 +361,8 @@ create_color_mgmt_luts(
+@@ -362,7 +364,8 @@ create_color_mgmt_luts(
  	if ( pOutScanoutLinearScale )
  		*pOutScanoutLinearScale = std::nullopt;
  
@@ -761,7 +761,7 @@ index d1f22fa3..18f1c62b 100644
  	{
  		if (!outColorMgmtLuts[nInputEOTF].vk_lut1d)
  			outColorMgmtLuts[nInputEOTF].vk_lut1d = vulkan_create_1d_lut(s_nLutSize1d);
-@@ -411,6 +414,14 @@ create_color_mgmt_luts(
+@@ -414,6 +417,14 @@ create_color_mgmt_luts(
  				// for sdrGamutWideness indepdendent of the output encoding (for SDR data), and when mapping SDR -> PQ output
  				// we only want to utilize a portion of the gamut the actual display can reproduce
  				buildSDRColorimetry( &inputColorimetry, &colorMapping, newColorMgmt.sdrGamutWideness, displayColorimetry );
@@ -776,7 +776,7 @@ index d1f22fa3..18f1c62b 100644
  			}
  			else if ( inputEOTF == EOTF_PQ )
  			{
-@@ -534,6 +545,19 @@ gamescope::ConVar<bool> cv_hdr_content_driven{ "hdr_content_driven", false, "Onl
+@@ -537,6 +548,19 @@ gamescope::ConVar<bool> cv_hdr_content_driven{ "hdr_content_driven", false, "Onl
  bool g_bHDRItmEnable = false;
  int g_nCurrentRefreshRate_CachedValue = 0;
  
@@ -796,7 +796,7 @@ index d1f22fa3..18f1c62b 100644
  // Follows the panel backlight over sysfs for panels that ignore it in PQ. steamcompmgr thread only.
  class CBacklightWatcher final : public gamescope::IWaitable
  {
-@@ -678,6 +702,8 @@ update_color_mgmt()
+@@ -681,6 +705,8 @@ update_color_mgmt()
  		( GetBackend()->GetCurrentConnector()->GetHDRInfo().bSoftwareBacklight && g_ColorMgmt.pending.enabled && g_ColorMgmt.pending.outputEncodingEOTF == EOTF_PQ )
  			? std::max( g_BacklightWatcher.GetFactor(), 0.01f ) : 1.0f;
  
@@ -805,7 +805,7 @@ index d1f22fa3..18f1c62b 100644
  #ifdef COLOR_MGMT_MICROBENCH
  	struct timespec t0, t1;
  #else
-@@ -709,6 +735,14 @@ update_color_mgmt()
+@@ -712,6 +738,14 @@ update_color_mgmt()
  		g_ScanoutLinearScale = glm::vec3( 1.f );
  	}
  
@@ -820,7 +820,7 @@ index d1f22fa3..18f1c62b 100644
  #ifdef COLOR_MGMT_MICROBENCH
  	clock_gettime(CLOCK_MONOTONIC_RAW, &t1);
  #endif
-@@ -3183,6 +3217,19 @@ gamescope::ConVar<bool> cv_paint_external_overlay_plane{ "paint_external_overlay
+@@ -3313,6 +3347,19 @@ gamescope::ConVar<bool> cv_paint_external_overlay_plane{ "paint_external_overlay
  gamescope::ConVar<bool> cv_paint_cursor_plane{ "paint_cursor_plane", true };
  gamescope::ConVar<bool> cv_paint_mura_plane{ "paint_mura_plane", true };
  
@@ -840,7 +840,7 @@ index d1f22fa3..18f1c62b 100644
  static void
  paint_all( global_focus_t *pFocus, bool async, bool bRepeatFrame )
  {
-@@ -3606,7 +3653,10 @@ paint_all( global_focus_t *pFocus, bool async, bool bRepeatFrame )
+@@ -3737,7 +3784,10 @@ paint_all( global_focus_t *pFocus, bool async, bool bRepeatFrame )
  		}
  	}
  
@@ -852,7 +852,7 @@ index d1f22fa3..18f1c62b 100644
  	{
  		return;
  	}
-@@ -3673,6 +3723,7 @@ paint_all( global_focus_t *pFocus, bool async, bool bRepeatFrame )
+@@ -3804,6 +3854,7 @@ paint_all( global_focus_t *pFocus, bool async, bool bRepeatFrame )
  
  			if ( drmCaptureFormat == DRM_FORMAT_NV12 || oScreenshotInfo->eScreenshotType != GAMESCOPE_CONTROL_SCREENSHOT_TYPE_SCREEN_BUFFER )
  			{
@@ -860,7 +860,7 @@ index d1f22fa3..18f1c62b 100644
  				// Basically no color mgmt applied for screenshots. (aside from being able to handle HDR content with LUTs)
  				for ( uint32_t nInputEOTF = 0; nInputEOTF < EOTF_Count; nInputEOTF++ )
  				{
-@@ -7673,6 +7724,8 @@ handle_property_notify(xwayland_ctx_t *ctx, XPropertyEvent *ev)
+@@ -7964,6 +8015,8 @@ handle_property_notify(xwayland_ctx_t *ctx, XPropertyEvent *ev)
  			g_flHDRItmSdrNits = 100.f;
  		else if ( g_flHDRItmSdrNits > 1000.f)
  			g_flHDRItmSdrNits = 1000.f;
@@ -869,7 +869,7 @@ index d1f22fa3..18f1c62b 100644
  		hasRepaint = true;
  	}
  	if ( ev->atom == ctx->atoms.gamescopeHDRItmTargetNits )
-@@ -10695,7 +10748,7 @@ steamcompmgr_main(int argc, char **argv)
+@@ -11110,7 +11163,7 @@ steamcompmgr_main(int argc, char **argv)
  
  		// Capability is advertised to clients regardless of the live "active"
  		// state below, so games can request HDR while the panel is idling in SDR.
@@ -878,7 +878,7 @@ index d1f22fa3..18f1c62b 100644
  
  		{
  			gamescope::IBackendConnector *pConn = GetBackend()->GetCurrentConnector();
-@@ -10720,6 +10773,9 @@ steamcompmgr_main(int argc, char **argv)
+@@ -11135,6 +11188,9 @@ steamcompmgr_main(int argc, char **argv)
  					}
  				}
  			}
@@ -888,7 +888,7 @@ index d1f22fa3..18f1c62b 100644
  			if ( bOutputHDRActive != g_bOutputHDREnabled )
  				xwm_log.infof( "HDR output %s%s", bOutputHDRActive ? "enabled" : "disabled", bContentDriven ? " (hdr_content_driven)" : "" );
  			g_bOutputHDREnabled = bOutputHDRActive;
-@@ -10951,7 +11007,8 @@ steamcompmgr_main(int argc, char **argv)
+@@ -11361,7 +11417,8 @@ steamcompmgr_main(int argc, char **argv)
  					app_hdr_metadata = pCurrentFocus->HeldCommits[HELD_COMMIT_BASE]->feedback->hdr_metadata_blob;
  			}
  

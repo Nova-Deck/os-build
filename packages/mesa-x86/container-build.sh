@@ -75,13 +75,18 @@ EOF
 # libgallium-<ours> would never load. -Dglvnd: the guest's libGL/libEGL are glvnd dispatchers that
 # pick up the *_mesa vendor libraries by name. -march=x86-64 baseline like the rootfs userspace --
 # FEX emulates AVX in slower 128-bit halves, so a wider baseline would pessimize.
+# -Dgles1=enabled: since Mesa 1224ff36188 ("mesa: don't advertise APIs that are not built"), a build
+# without GLES1 puts no EGL_OPENGL_ES_BIT on any config. EGL's default EGL_RENDERABLE_TYPE is
+# EGL_OPENGL_ES_BIT, so eglChooseConfig with an empty attribute list then matches nothing. Return to
+# Monkey Island does exactly that before it makes a GL 3.2 core context: with no config its OpenGL
+# renderer fails and it falls back to Vulkan, which draws black on Turnip.
 common=(
   --buildtype release --prefix /usr
   -Db_ndebug=true
   -Dgallium-drivers=freedreno,zink -Dvulkan-drivers=freedreno -Dfreedreno-kmds=msm
   -Dvulkan-layers=vram-report-limit
   -Dplatforms=x11,wayland -Dglx=dri -Degl=enabled -Dgbm=enabled -Dglvnd=enabled
-  -Dopengl=true -Dgles1=disabled -Dgles2=enabled
+  -Dopengl=true -Dgles1=enabled -Dgles2=enabled
   -Dgallium-va=disabled -Dgallium-rusticl=false -Dvideo-codecs=
   -Dllvm=disabled -Dallow-fallback-for=libdrm
 )

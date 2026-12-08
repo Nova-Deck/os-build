@@ -178,7 +178,7 @@ build() {
     -D gallium-mediafoundation=disabled
     -D gallium-rusticl=false                  # novadeck: no OpenCL (avoids LLVM/Rust crate chain)
     -D gallium-va=disabled                    # novadeck: no VA-capable driver in a freedreno build
-    -D gles1=disabled
+    -D gles1=enabled                          # novadeck: empty eglChooseConfig needs ES_BIT since mesa 1224ff36188 (see mesa-x86)
     -D html-docs=disabled                     # novadeck: no Sphinx docs in the image
     -D intel-rt=disabled                      # aarch64 (upstream disables on non-x86)
     -D libunwind=disabled

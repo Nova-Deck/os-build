@@ -43,7 +43,7 @@ pkgname=(
   vulkan-freedreno
   vulkan-mesa-layers
 )
-pkgver=26.3.1
+pkgver=26.3.2
 _pkgver=${pkgver/[a-z]/-&}
 pkgrel=1
 epoch=1
@@ -138,7 +138,7 @@ source=(
 # EXPKEYSIG); refresh that exact fingerprint from a keyserver, in a throwaway GNUPGHOME, and verify
 # again before trusting the result.
 sha256sums=(
-  '4e4e438eac7b840a9383988cbb7c08dad8041da544b9319fc26d319fa7348961'
+  'a517285df253e605b5f5cb3ed600c2b2d44540e32ce46aa118d244bec89b103d'
 )
 
 prepare() {

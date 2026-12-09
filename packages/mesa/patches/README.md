@@ -1,6 +1,6 @@
 # mesa patches
 
-novadeck patches applied on top of the upstream mesa release source (currently `26.3.1`), in
+novadeck patches applied on top of the upstream mesa release source (currently `26.3.2`), in
 the order listed by `patches:` in [`../source.pin`](../source.pin). Each is applied with
 `patch -p1` from the mesa source root (the `mesa-<version>/` tree inside makepkg's `$srcdir`)
 by [`packages/build-overlay.sh`](../../build-overlay.sh), inserted right after the first `cd`
@@ -198,7 +198,7 @@ in the PKGBUILD's `prepare()`.
   (merged 2026-12-06), never posted upstream, body identical. `vkFlushMappedMemoryRanges` and
   `vkInvalidateMappedMemoryRanges` walk every cache line of each range (`dc cvac`/`dc civac`) even
   when the memory is `HOST_COHERENT`, which the spec says needs no maintenance. This skips any BO
-  without `cached_non_coherent`. In 26.3.1 that flag is set in `tu_bo_init` for `HOST_CACHED`
+  without `cached_non_coherent`. In 26.3.2 that flag is set in `tu_bo_init` for `HOST_CACHED`
   without `HOST_COHERENT`, and in `tu_bo_init_dmabuf` for every imported dma-buf, so everything
   skipped is either uncached write-combined or hardware-coherent (`MSM_BO_CACHED_COHERENT`).
   DOOM (2016, Vulkan) flushes five whole 64 MiB cached-coherent allocations every frame; on the

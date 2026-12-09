@@ -74,6 +74,11 @@ frame cap, less GPU time is less work per frame. A game that cannot reach the ca
 `MESASYNTH_FILTER=<substring>` limits `tess` / `gl-tess` to the configs whose name contains it
 (see #164). `MESASYNTH_PATCHES=<n>` (1..4096, default 257) sets the patches per draw for both.
 
+`MESASYNTH_DUMP=<dir>` makes `dot` / `dot-perf` write each shader's IR3 assembly to
+`<dir>/<variant>.txt`. Without its first line, a dump parses back: saved as `<blake3>.asm` (the
+hash is on that first line) in the directory `IR3_SHADER_OVERRIDE_PATH` names, it replaces that
+shader, so one instruction can be edited and rerun.
+
 ## Limits
 
 - `tess` and `gl-tess` pass on the unpatched driver on the A650, A750 and A830 (2026-11-29), so they

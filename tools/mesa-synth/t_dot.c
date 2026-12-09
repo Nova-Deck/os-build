@@ -186,7 +186,8 @@ static void scan_line(Asm *a, const char *line)
     if (any) a->const_src++;
 }
 
-static Asm disasm(VkPipeline p)
+// MESASYNTH_DUMP=<dir> also writes each variant's IR3 assembly to <dir>/<name>.txt.
+static Asm disasm(VkPipeline p, const char *name)
 {
     Asm a = {0};
     if (!C.has_exec_props) return a;
@@ -206,6 +207,16 @@ static Asm disasm(VkPipeline p)
         VkResult res = vkGetPipelineExecutableInternalRepresentationsKHR(C.dev, &ei, &n, r);
         if (res != VK_SUCCESS && res != VK_INCOMPLETE) die("internal representations -> %d", res);
         a.have_ir = true;
+        const char *dir = getenv("MESASYNTH_DUMP");
+        if (dir) {
+            char *path = strfmt("%s/%s.txt", dir, name);
+            FILE *f = fopen(path, "w");
+            if (f) {
+                fputs(text, f);
+                fclose(f);
+            }
+            free(path);
+        }
         char *save = NULL;
         for (char *line = strtok_r(text, "\n", &save); line; line = strtok_r(NULL, "\n", &save))
             scan_line(&a, line);
@@ -286,7 +297,8 @@ void test_dot(void)
                 char *src = dot_source(op, form, place);
                 VkPipeline p = dot_pipe(pl, shader("comp", src));
                 free(src);
-                Asm a = disasm(p);
+                char *name = strfmt("dot-%s-%s-%s", OPNAME[op], FORMNAME[form], place);
+                Asm a = disasm(p, name);
 
                 memset(out.p, 0xcd, out.n);
                 cb_begin();
@@ -316,7 +328,6 @@ void test_dot(void)
                             bad++;
                         }
                     }
-                char *name = strfmt("dot-%s-%s-%s", OPNAME[op], FORMNAME[form], place);
                 if (a.have_ir)
                     info("%s: %d dp*acc, %d read a const, inst %d mov %d regs %d constlen %d", name,
                          a.dp, a.const_src, a.inst, a.mov, a.regs, a.constlen);
@@ -400,7 +411,7 @@ void test_dot_perf(void)
     Buf *bufs[4] = {&in, &out, &ubo, &idx};
     VkDescriptorSet ds = ds_new(dsl, 4, DOT_TYPES, bufs);
     VkPipeline p = dot_pipe(pl, shader("comp", PERF_CS));
-    Asm a = disasm(p);
+    Asm a = disasm(p, "dot-perf");
     if (a.have_ir)
         info("dot-perf: %d dp*acc, %d read a const, inst %d mov %d regs %d constlen %d", a.dp,
              a.const_src, a.inst, a.mov, a.regs, a.constlen);

@@ -340,7 +340,7 @@ lzo 2.10-5 aarch64 snapshot ff11d9a5060ae28fbece3faad126724314232747cc09b836157f
 mangohud 0.8.4-1.1 aarch64 novadeck 486ca3da6ca0d442fe357e6e0fd43f02025154193be96e87a3bc88ce0f04fcb4
 md4c 0.5.3-1 aarch64 snapshot e75e2fdbc9a0ae272bcfced7a27169347d82a06832c4d81fd3a936686881bd36
 mdadm 4.6-2 aarch64 snapshot 9389e0c8957902aa29c3199bb4074dfd1f316411c3371cd759851fabdecd152a
-mesa 1:26.3.1-1.1 aarch64 novadeck 86d8e58471577498bb6ee9c5c4ae03527e04d10f4ff91711d8ca56de5024a25a
+mesa 1:26.3.1-1.1 aarch64 novadeck 981caf97a12173fe7e13c3a6f1028e294cce56665090cca7bf2511e25322d092
 mobile-broadband-provider-info 20251101-1 any snapshot 1b0146d8b72f6ffc3edcccd5709d8de42798c4827a5fccd994c389584d60c56c
 moonlight-qt 6.2.0-1.1 aarch64 novadeck 50a4882ccff6d212cc3ee0ba327e03619aca7945fdb14a4739c0b2a4de171f7c
 mpdecimal 4.0.1-3 aarch64 snapshot 93a0e16603858a8d78c4ab3a924ff2ccd9554cd2019c1f65d411c5276334cb86
@@ -466,9 +466,9 @@ vapoursynth 77-2 aarch64 snapshot c75c264e639c12b2e4ac4814d3ee01ee1ff9bbef702e67
 vid.stab 1.1.1-3 aarch64 snapshot 365652df78bb762223c107839438dd9c46d13dfd71022d5e6af6edf5f05c2831
 vmaf 3.2.0-1 aarch64 snapshot e93df3579edaa015c8ae9ee8ffd654b3f88ec89deb97e09997828b7dc58441ba
 volume_key 0.3.12-12 aarch64 snapshot 9ffff52f6be0342278fcf4b8071d25634c85c3592bd0ecd4277fad9b5b2ec6df
-vulkan-freedreno 1:26.3.1-1.1 aarch64 novadeck 86d8e58471577498bb6ee9c5c4ae03527e04d10f4ff91711d8ca56de5024a25a
+vulkan-freedreno 1:26.3.1-1.1 aarch64 novadeck 981caf97a12173fe7e13c3a6f1028e294cce56665090cca7bf2511e25322d092
 vulkan-icd-loader 1.4.357.0-1 aarch64 snapshot e452272ba91dd16ca3dc6b8807315c61facbcb2fe412d58b2cb9ee33b642ff99
-vulkan-mesa-layers 1:26.3.1-1.1 aarch64 novadeck 86d8e58471577498bb6ee9c5c4ae03527e04d10f4ff91711d8ca56de5024a25a
+vulkan-mesa-layers 1:26.3.1-1.1 aarch64 novadeck 981caf97a12173fe7e13c3a6f1028e294cce56665090cca7bf2511e25322d092
 vulkan-tools 1.4.357.0-1 aarch64 snapshot f18378e45ab98e8817e176a9d116f6754f4038c91cdd0364ec01fa2f8b9799bd
 wayland 1.26.0-1 aarch64 snapshot 09170b26e6b96cb20ed10fe8fa9f6e685fe370174dec4ff07479792e44903cfc
 webrtc-audio-processing-1 1.3-5 aarch64 snapshot 22350ba4701c4fb56f354408d24048cd9667aa04cebfc9f883c33a12f8e3f3c5

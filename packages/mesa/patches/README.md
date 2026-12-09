@@ -245,6 +245,26 @@ in the PKGBUILD's `prepare()`.
   battery. If the gamescope case boosts, `tu_wait_deadline=0` for gamescope in drirc is the
   narrow fix.
 
+- **0020-ir3-allow-const-src1-src3-for-dp2acc-dp4acc-on-a7xx-gen2.patch** — zrprod9-cmyk, armada
+  PR #814 (merged 2026-12-08, their `0027`), not posted upstream, body identical. `ir3_valid_flags()`
+  lets every cat3 ALU instruction read the const file except `dp2acc`/`dp4acc`, an empty case since
+  they were added (mesa c1d5c318bc07) with no reason given. So an int8 dot product with a uniform
+  operand (network weights in the const file, a bias accumulator) copied it into a GPR with a `mov`
+  on every use. src1 and src3 may now be const; src2 never (the cat3 rule after the switch rejects
+  it), and relative (`a0.x`) const access stays out. Behind a new `has_dp4acc_const_src` property,
+  set for `a7xx_gen2` only: of our GPUs, the A740 (SM8550). The A750, A830 and A650 compile as before.
+  Only shaders with such dot products change (FSR 4's int8 path and the like). The Turnip build id
+  moves, so shader caches rebuild once. The disassembler prints a harmless decode warning for these
+  instructions with a const source.
+
+  The author's numbers, Retroid Pocket 6 (A740), GPU pinned at 680 MHz, mesa 26.2.4: FSR 4 4.1.1
+  performance mode, 960x540 to 1080p, 17.1 to 14.8 ms per frame, output bit-identical over 40
+  frames; dEQP-VK integer dot product tests (1394) unchanged; their const-operand test, 294 912
+  results against the CPU, 0 mismatches, 53 of 53 dot products taking a const source.
+
+  **HW check owed:** not run on our boards. A740 only: a game with FSR 4's int8 path, with and
+  without it.
+
 ## Dropped
 
 - **0007-freedreno-a6xx-demote-ubwc-images-that-shaders-write.patch** — dropped 2026-12-05.

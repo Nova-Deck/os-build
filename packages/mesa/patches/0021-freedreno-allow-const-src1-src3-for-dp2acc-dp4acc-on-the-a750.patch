@@ -1,0 +1,36 @@
+From 1b3ab3778c8ae0b1473af52d3b1368236bd79070 Mon Sep 17 00:00:00 2001
+From: Philippe Simons <simons.philippe@gmail.com>
+Date: Wed, 9 Dec 2026 22:00:00 +0100
+Subject: [PATCH] freedreno: allow const src1/src3 for dp2acc/dp4acc on the
+ A750
+
+has_dp4acc_const_src was set for a7xx gen2 only, where it had been
+tested. On an A750 (a7xx gen3, compliant dp4acc) every packed 4x8 dot
+form is exact with const src1/src3, and an int8 loop with uniform
+weights and bias runs 40.8% faster at 680 and at 1050 MHz. Set it in
+the A750's own properties rather than a7xx_gen3, which the a8xx GPUs
+inherit and where it is untested.
+
+Generated-by: LLM
+---
+ src/freedreno/common/freedreno_devices.py | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/src/freedreno/common/freedreno_devices.py b/src/freedreno/common/freedreno_devices.py
+index d2e7f9e..b26530f 100644
+--- a/src/freedreno/common/freedreno_devices.py
++++ b/src/freedreno/common/freedreno_devices.py
+@@ -1377,6 +1377,10 @@ add_gpus([
+         [a7xx_base, a7xx_gen3, GPUProps(
+             QCTDD10789828 = True,
+             has_independent_icache_miss = True,
++            # Tested on A750: every packed 4x8 dot form (udot, sudot, sdot,
++            # plain, with an accumulator, saturating) exact with const
++            # src1/src3. Not in a7xx_gen3, which a8xx GPUs also inherit.
++            has_dp4acc_const_src = True,
+         )],
+         num_ccu = 6,
+         tile_align_w = 96,
+-- 
+2.56.1
+

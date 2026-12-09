@@ -271,7 +271,8 @@ in the PKGBUILD's `prepare()`.
   operand (network weights in the const file, a bias accumulator) copied it into a GPR with a `mov`
   on every use. src1 and src3 may now be const; src2 never (the cat3 rule after the switch rejects
   it), and relative (`a0.x`) const access stays out. Behind a new `has_dp4acc_const_src` property,
-  set for `a7xx_gen2` only: of our GPUs, the A740 (SM8550). The A750, A830 and A650 compile as before.
+  set for `a7xx_gen2` only: of our GPUs, the A740 (SM8550). `0021` adds the A750; the A830 and A650
+  compile as before.
   Only shaders with such dot products change (FSR 4's int8 path and the like). The Turnip build id
   moves, so shader caches rebuild once. The disassembler prints a harmless decode warning for these
   instructions with a const source.
@@ -296,6 +297,26 @@ in the PKGBUILD's `prepare()`.
     both; identical output.
 
   **HW check owed:** a game with FSR 4's int8 path on the A740, with and without it.
+
+- **0021-freedreno-allow-const-src1-src3-for-dp2acc-dp4acc-on-the-a750.patch** — ours, not posted.
+  Sets 0020's `has_dp4acc_const_src` for the A750 (SM8650; the same entry covers the Adreno 753).
+  The A750 has the compliant dp4acc (native sdot, native saturation, different signedness
+  encoding), which the author did not test. It goes in the A750's own properties, not `a7xx_gen3`:
+  the a8xx GPUs (A830 and up) inherit `a7xx_gen3` and stay untested.
+
+  **Synthetic checks** (`tools/mesa-synth`, Pocket FIT (A750), 2026-12-09), the installed driver
+  against the same build with the flag also set (`work/ab-mesa/rebuild-gen3.sh`, which set it in
+  `a7xx_gen3`; on the A750 the resulting properties are the same):
+  - `dot`: 75 variants x 65 536 results exact with both drivers; 0 to 720 `dp4acc` reading a
+    const (sdot and the saturating forms use dp4acc natively here, so more variants gain than on
+    the A740), none as src2 or relatively; sudot + c with both uniform 104 to 78 instructions,
+    everything uniform 78 to 46. No GPU fault or hangcheck in dmesg over all runs.
+  - `dot-perf`, session frozen, 5 interleaved rounds: 16.999 to 10.065 ms at a pinned 680 MHz, 11.010
+    to 6.519 ms at 1050 MHz (-40.8% at both; the times scale with the clock, so nothing
+    throttled); 354 to 286 instructions, 12 registers both; output identical, and identical to
+    the A740's.
+
+  **HW check owed:** a game with FSR 4's int8 path on the A750, with and without it.
 
 ## Dropped
 

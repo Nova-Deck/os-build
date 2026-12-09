@@ -216,6 +216,35 @@ in the PKGBUILD's `prepare()`.
   out, ~137k of 262k words lost CPU->GPU and 23k-175k stale GPU->CPU), and both drivers are exact
   with it, so 0018 provably keeps the maintenance non-coherent memory needs.
 
+- **0019-vulkan-fence-wait-deadline-unless-paced.patch** — sunshineinabox (2026-12-08), retroforge
+  `249db1d` (their `0046`), not posted upstream, body identical. msm raises the GPU clock when a
+  fence someone is waiting on has a deadline that is already near (`msm_devfreq_boost(gpu, 2)`: a
+  floor at twice the current clock, for 50 ms). Mesa's Vulkan syncobj waits never pass
+  `DRM_SYNCOBJ_WAIT_FLAGS_WAIT_DEADLINE`, so a Vulkan game that stalls the CPU on its own GPU work
+  every frame (their case: Dolphin) leaves devfreq to guess, and it often guesses low. Blocking
+  waits now pass a deadline of now while the application is not paced by the swapchain. Time asleep
+  in acquire, present and present-wait, minus fence waits inside them, is summed per device over
+  250 ms windows: above 10% the app counts as capped (vsync, gamescope's limiter) and gets no
+  deadlines; below 5%, or with no swapchain call for 500 ms, it gets them again. A game with its own
+  limiter sleeps outside the swapchain and still looks uncapped. Turnip's `tu_wait_deadline` drirc
+  option: 0 never, 1 auto (default), 2 always. A kernel or sync provider without deadlines turns it
+  off on the first wait. Needs kernel `0290`: before it, msm dropped deadlines once a ring's fence
+  numbers wrapped (after 256 submits). Host, x86 and android builds.
+
+  Two places where auto is not what its name says, both read from the code, neither measured:
+  - gamescope composites through Turnip with no swapchain and waits for every composite
+    (`vulkan_wait` after `vulkan_composite`, `DRMBackend.cpp`), so it never counts as paced.
+    Whenever it composites (Steam's scaling filters, overlays, the QAM), each frame boosts the one
+    GPU a capped game is also running on.
+  - In the android build, Android's loader owns the swapchain and Mesa's WSI entry points are never
+    called, so every Android app counts as unpaced: auto behaves as always there.
+
+  **HW check owed:** a Vulkan game that blocks on the GPU should boost; a game capped at 30 should
+  keep today's GPU clock, with Steam's scaling filter off and on (the gamescope case above); an
+  uncapped GPU-bound game should not lose fps. GPU clock from devfreq `cur_freq`, power from the
+  battery. If the gamescope case boosts, `tu_wait_deadline=0` for gamescope in drirc is the
+  narrow fix.
+
 ## Dropped
 
 - **0007-freedreno-a6xx-demote-ubwc-images-that-shaders-write.patch** — dropped 2026-12-05.

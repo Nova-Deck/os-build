@@ -1,0 +1,494 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sunshineinabox <aqemail@gmail.com>
+Date: Tue, 8 Dec 2026 12:00:00 -0800
+Subject: [PATCH] vulkan: give blocking fence waits a deadline unless the app
+ is paced
+
+msm boosts the GPU clock when a fence it is waiting on has a deadline
+that is already near. GL waits set one; Vulkan waits never do, so a
+Vulkan app that stalls the CPU on its own GPU work every frame (Dolphin)
+leaves devfreq to guess, and it often guesses low.
+
+Blocking syncobj waits now pass DRM_SYNCOBJ_WAIT_FLAGS_WAIT_DEADLINE
+with a deadline of now. In the default auto mode this happens only
+while the application is not paced by the swapchain: the time it sleeps
+in acquire, present and present-wait (fence waits inside them excluded)
+is measured over 250 ms windows, and above a tenth of the window it
+counts as capped by vsync or a frame limiter and gets no deadlines, so
+capped games keep their power use. Below a twentieth, or with no
+swapchain call for 500 ms, it gets them again.
+
+Turnip's tu_wait_deadline drirc option picks the mode: 0 never, 1 auto
+(default), 2 always. A kernel without WAIT_DEADLINE, or a sync provider
+without it, turns deadlines off on the first wait.
+---
+ src/freedreno/vulkan/tu_device.cc    |  2 +
+ src/freedreno/vulkan/tu_drirc_gen.py |  3 ++
+ src/util/u_sync_provider.c           | 50 +++++++++++++++++++++++
+ src/util/u_sync_provider.h           | 10 +++++
+ src/vulkan/runtime/vk_device.c       | 59 +++++++++++++++++++++++++++
+ src/vulkan/runtime/vk_device.h       | 45 +++++++++++++++++++++
+ src/vulkan/runtime/vk_drm_syncobj.c  | 42 +++++++++++++++++++
+ src/vulkan/wsi/wsi_common.c          | 60 +++++++++++++++++++++++++---
+ 8 files changed, 265 insertions(+), 6 deletions(-)
+
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index 0863199e5f4..a5d13be9ebc 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -2913,6 +2913,8 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
+ 
+    device->instance = physical_device->instance;
+    device->physical_device = physical_device;
++   device->vk.wait_deadline_mode = (enum vk_wait_deadline_mode)
++      physical_device->instance->drirc.perf.wait_deadline;
+    device->device_idx = device->physical_device->device_count++;
+ 
+    result = tu_drm_device_init(device);
+diff --git a/src/freedreno/vulkan/tu_drirc_gen.py b/src/freedreno/vulkan/tu_drirc_gen.py
+index 6436d50f8a2..78081b517ba 100644
+--- a/src/freedreno/vulkan/tu_drirc_gen.py
++++ b/src/freedreno/vulkan/tu_drirc_gen.py
+@@ -31,6 +31,9 @@ def declare_options():
+         B("tu_allow_concurrent_binning", False,
+           "Allow concurrent binning on A7XX+, the CB is disabled by default because it regresses performance on desktop games",
+           c_name="allow_concurrent_binning"),
++        I("tu_wait_deadline", 1, 0, 2,
++          "Blocking fence waits ask the kernel to raise the GPU clock (a fence deadline of now): 0 never, 1 only while the application is not paced by the swapchain (vsync or a frame limiter), 2 always",
++          c_name="wait_deadline"),
+         B("tu_independent_icache_miss", False,
+           "On A750, let each wave handle its instruction cache misses independently instead of stalling all waves together, which helps when waves fetch divergent code and hurts when they would take the same miss",
+           c_name="independent_icache_miss"),
+diff --git a/src/util/u_sync_provider.c b/src/util/u_sync_provider.c
+index f211fafb82d..ecf1cd4729e 100644
+--- a/src/util/u_sync_provider.c
++++ b/src/util/u_sync_provider.c
+@@ -5,6 +5,7 @@
+ 
+ #include "util/u_memory.h"
+ #include "util/u_sync_provider.h"
++#include <errno.h>
+ #include <xf86drm.h>
+ 
+ struct util_sync_provider_drm {
+@@ -89,6 +90,53 @@ drm_syncobj_timeline_wait(struct util_sync_provider *p, uint32_t *handles, uint6
+    return drmSyncobjTimelineWait(drm_fd(p), handles, points, num_handles, timeout_nsec, flags, first_signaled);
+ }
+ 
++/* libdrm's wrappers take no deadline, so these call the ioctls themselves. */
++static int
++drm_syncobj_wait_deadline(struct util_sync_provider *p, uint32_t *handles, unsigned num_handles,
++                          int64_t timeout_nsec, unsigned flags, uint64_t deadline_nsec,
++                          uint32_t *first_signaled)
++{
++   struct drm_syncobj_wait args = {
++      .handles = (uintptr_t)handles,
++      .timeout_nsec = timeout_nsec,
++      .count_handles = num_handles,
++      .flags = flags,
++      .deadline_nsec = deadline_nsec,
++   };
++
++   int ret = drmIoctl(drm_fd(p), DRM_IOCTL_SYNCOBJ_WAIT, &args);
++   if (ret < 0)
++      return -errno;
++
++   if (first_signaled)
++      *first_signaled = args.first_signaled;
++   return ret;
++}
++
++static int
++drm_syncobj_timeline_wait_deadline(struct util_sync_provider *p, uint32_t *handles,
++                                   uint64_t *points, unsigned num_handles,
++                                   int64_t timeout_nsec, unsigned flags,
++                                   uint64_t deadline_nsec, uint32_t *first_signaled)
++{
++   struct drm_syncobj_timeline_wait args = {
++      .handles = (uintptr_t)handles,
++      .points = (uintptr_t)points,
++      .timeout_nsec = timeout_nsec,
++      .count_handles = num_handles,
++      .flags = flags,
++      .deadline_nsec = deadline_nsec,
++   };
++
++   int ret = drmIoctl(drm_fd(p), DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT, &args);
++   if (ret < 0)
++      return -errno;
++
++   if (first_signaled)
++      *first_signaled = args.first_signaled;
++   return ret;
++}
++
+ static int
+ drm_syncobj_query(struct util_sync_provider *p, uint32_t *handles, uint64_t *points,
+                   uint32_t handle_count, uint32_t flags)
+@@ -130,6 +178,7 @@ util_sync_provider_drm(int drm_fd)
+       .import_sync_file = drm_syncobj_import_sync_file,
+       .export_sync_file = drm_syncobj_export_sync_file,
+       .wait = drm_syncobj_wait,
++      .wait_deadline = drm_syncobj_wait_deadline,
+       .reset = drm_syncobj_reset,
+       .signal = drm_syncobj_signal,
+       .query = drm_syncobj_query,
+@@ -143,6 +192,7 @@ util_sync_provider_drm(int drm_fd)
+    if (err == 0 && cap != 0) {
+       d->base.timeline_signal = drm_syncobj_timeline_signal;
+       d->base.timeline_wait = drm_syncobj_timeline_wait;
++      d->base.timeline_wait_deadline = drm_syncobj_timeline_wait_deadline;
+    }
+ 
+    return &d->base;
+diff --git a/src/util/u_sync_provider.h b/src/util/u_sync_provider.h
+index 1b556be2154..1da408557e4 100644
+--- a/src/util/u_sync_provider.h
++++ b/src/util/u_sync_provider.h
+@@ -28,6 +28,16 @@ struct util_sync_provider {
+    int (*timeline_wait)(struct util_sync_provider *p, uint32_t *handles, uint64_t *points,
+                         unsigned num_handles, int64_t timeout_nsec, unsigned flags,
+                         uint32_t *first_signaled);
++   /* As wait and timeline_wait, with DRM_SYNCOBJ_WAIT_FLAGS_WAIT_DEADLINE
++    * allowed in flags: deadline_nsec is then the CLOCK_MONOTONIC deadline
++    * given to the fences.  Optional.
++    */
++   int (*wait_deadline)(struct util_sync_provider *p, uint32_t *handles, unsigned num_handles,
++                        int64_t timeout_nsec, unsigned flags, uint64_t deadline_nsec,
++                        uint32_t *first_signaled);
++   int (*timeline_wait_deadline)(struct util_sync_provider *p, uint32_t *handles, uint64_t *points,
++                                 unsigned num_handles, int64_t timeout_nsec, unsigned flags,
++                                 uint64_t deadline_nsec, uint32_t *first_signaled);
+    int (*query)(struct util_sync_provider *p, uint32_t *handles, uint64_t *points,
+                 uint32_t handle_count, uint32_t flags);
+    int (*transfer)(struct util_sync_provider *p, uint32_t dst_handle, uint64_t dst_point,
+diff --git a/src/vulkan/runtime/vk_device.c b/src/vulkan/runtime/vk_device.c
+index 5f1bd5eaa07..35dadaad61f 100644
+--- a/src/vulkan/runtime/vk_device.c
++++ b/src/vulkan/runtime/vk_device.c
+@@ -253,6 +253,7 @@ vk_device_init(struct vk_device *device,
+    device->swapchain_private = NULL;
+ 
+    simple_mtx_init(&device->trace_mtx, mtx_plain);
++   simple_mtx_init(&device->pacing.mtx, mtx_plain);
+ 
+    vk_foreach_struct_const (sType, ext, pCreateInfo->pNext) {
+       switch (sType) {
+@@ -336,6 +337,7 @@ vk_device_finish(struct vk_device *device)
+    mtx_destroy(&device->swapchain_private_mtx);
+ 
+    simple_mtx_destroy(&device->trace_mtx);
++   simple_mtx_destroy(&device->pacing.mtx);
+ 
+    vk_object_base_finish(&device->base);
+ }
+@@ -964,3 +966,60 @@ vk_common_GetCalibratedTimestampsKHR(
+ 
+    return VK_SUCCESS;
+ }
++
++__thread int64_t vk_thread_fence_wait_ns;
++
++/* Pacing is judged over 250 ms windows.  An application that sleeps in the
++ * swapchain for more than a tenth of a window is paced; one that sleeps less
++ * than a twentieth is not (the gap keeps a game running just at its cap from
++ * flipping every window).  Without a swapchain call for 500 ms it is not
++ * paced either (loading, or no swapchain at all).
++ */
++#define PACING_WINDOW_NS     (250ll * 1000 * 1000)
++#define PACING_STALE_NS      (500ll * 1000 * 1000)
++
++void
++vk_device_note_swapchain_sleep(struct vk_device *device,
++                               int64_t start_ns, int64_t end_ns)
++{
++   if (device->wait_deadline_mode != VK_WAIT_DEADLINE_AUTO)
++      return;
++
++   int64_t slept = MAX2(end_ns - start_ns, 0);
++
++   simple_mtx_lock(&device->pacing.mtx);
++   if (end_ns - device->pacing.last_note_ns > PACING_STALE_NS) {
++      /* Start over after a gap: what came before says nothing about now. */
++      device->pacing.window_start_ns = start_ns;
++      device->pacing.sleep_ns = 0;
++      device->pacing.paced = false;
++   }
++   device->pacing.sleep_ns += slept;
++
++   int64_t window = end_ns - device->pacing.window_start_ns;
++   if (window >= PACING_WINDOW_NS) {
++      if (device->pacing.sleep_ns * 10 > window)
++         device->pacing.paced = true;
++      else if (device->pacing.sleep_ns * 20 < window)
++         device->pacing.paced = false;
++      device->pacing.window_start_ns = end_ns;
++      device->pacing.sleep_ns = 0;
++   }
++   p_atomic_set(&device->pacing.last_note_ns, end_ns);
++   simple_mtx_unlock(&device->pacing.mtx);
++}
++
++bool
++vk_device_wants_wait_deadline(struct vk_device *device, int64_t now_ns)
++{
++   switch (device->wait_deadline_mode) {
++   case VK_WAIT_DEADLINE_ALWAYS:
++      return true;
++   case VK_WAIT_DEADLINE_AUTO:
++      if (now_ns - p_atomic_read(&device->pacing.last_note_ns) > PACING_STALE_NS)
++         return true;
++      return !p_atomic_read(&device->pacing.paced);
++   default:
++      return false;
++   }
++}
+diff --git a/src/vulkan/runtime/vk_device.h b/src/vulkan/runtime/vk_device.h
+index 7cbbb029343..b5499248ed9 100644
+--- a/src/vulkan/runtime/vk_device.h
++++ b/src/vulkan/runtime/vk_device.h
+@@ -102,6 +102,13 @@ struct vk_device_memory_report {
+ };
+ 
+ /** Base struct for VkDevice */
++enum vk_wait_deadline_mode {
++   VK_WAIT_DEADLINE_OFF = 0,
++   /** Only while the application is not paced by the swapchain */
++   VK_WAIT_DEADLINE_AUTO,
++   VK_WAIT_DEADLINE_ALWAYS,
++};
++
+ struct vk_device {
+    struct vk_object_base base;
+ 
+@@ -188,6 +195,29 @@ struct vk_device {
+    VkResult (*capture_trace)(VkQueue queue);
+ 
+    uint32_t current_frame;
++
++   /** When blocking fence waits pass the kernel a deadline of "now"
++    *
++    * A deadline tells the kernel the CPU is stalled on the GPU, and msm
++    * raises the GPU clock for it.  Set by the driver; zero (OFF) by default.
++    */
++   enum vk_wait_deadline_mode wait_deadline_mode;
++
++   /** Time this device's application spends asleep in the swapchain
++    *
++    * A paced application (vsync, or a frame limiter that holds back its
++    * presents) sleeps in acquire, present or present-wait; one that blocks
++    * on its own GPU work does not.  VK_WAIT_DEADLINE_AUTO sets deadlines only
++    * for the latter.
++    */
++   struct {
++      simple_mtx_t mtx;
++      int64_t window_start_ns;
++      int64_t sleep_ns;
++      int64_t last_note_ns;
++      bool paced;
++   } pacing;
++
+    bool trace_hotkey_trigger;
+    bool capture_key_pressed;
+    simple_mtx_t trace_mtx;
+@@ -499,6 +529,21 @@ PFN_vkVoidFunction
+ vk_device_get_proc_addr(const struct vk_device *device,
+                         const char *name);
+ 
++/** Nanoseconds this thread has spent in blocking fence waits.  The swapchain
++ * entry points subtract it, so a present that waits on the GPU does not count
++ * as pacing.
++ */
++extern __thread int64_t vk_thread_fence_wait_ns;
++
++/** Records that a swapchain entry point slept from start_ns to end_ns */
++void
++vk_device_note_swapchain_sleep(struct vk_device *device,
++                               int64_t start_ns, int64_t end_ns);
++
++/** Whether a blocking fence wait should pass a deadline of now */
++bool
++vk_device_wants_wait_deadline(struct vk_device *device, int64_t now_ns);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/src/vulkan/runtime/vk_drm_syncobj.c b/src/vulkan/runtime/vk_drm_syncobj.c
+index 57de98eaffb..aa1f7a27ae7 100644
+--- a/src/vulkan/runtime/vk_drm_syncobj.c
++++ b/src/vulkan/runtime/vk_drm_syncobj.c
+@@ -23,6 +23,7 @@
+ 
+ #include "vk_drm_syncobj.h"
+ 
++#include <errno.h>
+ #include <sched.h>
+ #include <xf86drm.h>
+ 
+@@ -325,9 +326,47 @@ vk_drm_syncobj_wait_many(struct vk_device *device,
+    if (!(wait_flags & VK_SYNC_WAIT_ANY))
+       syncobj_wait_flags |= DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL;
+ 
++   /* A wait that would sleep tells the kernel the CPU is stalled on the GPU,
++    * when the device asks for it (see vk_device_wants_wait_deadline).
++    */
++   int64_t start_ns = 0;
++   bool deadline = false;
++   if (wait_count > 0 && !(wait_flags & VK_SYNC_WAIT_PENDING) &&
++       device->wait_deadline_mode != VK_WAIT_DEADLINE_OFF) {
++      start_ns = os_time_get_nano();
++      deadline = (int64_t)abs_timeout_ns > start_ns &&
++                 vk_device_wants_wait_deadline(device, start_ns);
++   }
++
+    int err;
+    if (wait_count == 0) {
+       err = 0;
++   } else if (deadline) {
++      unsigned flags = syncobj_wait_flags | DRM_SYNCOBJ_WAIT_FLAGS_WAIT_DEADLINE;
++      if (has_timeline) {
++         err = device->sync->timeline_wait_deadline ?
++               device->sync->timeline_wait_deadline(device->sync, handles, wait_values,
++                                                    wait_count, abs_timeout_ns, flags,
++                                                    start_ns, NULL) : -EINVAL;
++      } else {
++         err = device->sync->wait_deadline ?
++               device->sync->wait_deadline(device->sync, handles, wait_count,
++                                           abs_timeout_ns, flags, start_ns, NULL) : -EINVAL;
++      }
++      if (err == -EINVAL) {
++         /* No deadline support (kernel before 6.5, or a sync provider
++          * without it): stop asking and wait as before.
++          */
++         device->wait_deadline_mode = VK_WAIT_DEADLINE_OFF;
++         if (has_timeline) {
++            err = device->sync->timeline_wait(device->sync, handles, wait_values,
++                                              wait_count, abs_timeout_ns,
++                                              syncobj_wait_flags, NULL);
++         } else {
++            err = device->sync->wait(device->sync, handles, wait_count,
++                                     abs_timeout_ns, syncobj_wait_flags, NULL);
++         }
++      }
+    } else if (wait_flags & VK_SYNC_WAIT_PENDING) {
+       /* We always use a timeline wait for WAIT_PENDING, even for binary
+        * syncobjs because the non-timeline wait doesn't support
+@@ -353,6 +392,9 @@ vk_drm_syncobj_wait_many(struct vk_device *device,
+    STACK_ARRAY_FINISH(handles);
+    STACK_ARRAY_FINISH(wait_values);
+ 
++   if (start_ns)
++      vk_thread_fence_wait_ns += os_time_get_nano() - start_ns;
++
+    if (err && errno == ETIME) {
+       return VK_TIMEOUT;
+    } else if (err) {
+diff --git a/src/vulkan/wsi/wsi_common.c b/src/vulkan/wsi/wsi_common.c
+index 6274faa75c0..3324288450e 100644
+--- a/src/vulkan/wsi/wsi_common.c
++++ b/src/vulkan/wsi/wsi_common.c
+@@ -2282,6 +2282,38 @@ wsi_signal_fence_for_image(struct vk_device *device,
+                          &fence->temporary);
+ }
+ 
++/* Time an application sleeps in the swapchain says it is paced; see
++ * vk_device_note_swapchain_sleep.  Fence waits inside the call are GPU work,
++ * not pacing, and are left out.
++ */
++struct wsi_sleep_timer {
++   int64_t start_ns;
++   int64_t fence_wait_ns;
++};
++
++static inline struct wsi_sleep_timer
++wsi_sleep_timer_start(struct vk_device *device)
++{
++   if (device->wait_deadline_mode != VK_WAIT_DEADLINE_AUTO)
++      return (struct wsi_sleep_timer) { 0 };
++
++   return (struct wsi_sleep_timer) {
++      .start_ns = os_time_get_nano(),
++      .fence_wait_ns = vk_thread_fence_wait_ns,
++   };
++}
++
++static inline void
++wsi_sleep_timer_end(struct vk_device *device, struct wsi_sleep_timer t)
++{
++   if (!t.start_ns)
++      return;
++
++   int64_t fence_wait_ns = vk_thread_fence_wait_ns - t.fence_wait_ns;
++   vk_device_note_swapchain_sleep(device, t.start_ns + fence_wait_ns,
++                                  os_time_get_nano());
++}
++
+ VkResult
+ wsi_common_acquire_next_image2(const struct wsi_device *wsi,
+                                VkDevice _device,
+@@ -2291,8 +2323,10 @@ wsi_common_acquire_next_image2(const struct wsi_device *wsi,
+    VK_FROM_HANDLE(wsi_swapchain, swapchain, pAcquireInfo->swapchain);
+    VK_FROM_HANDLE(vk_device, device, _device);
+ 
++   struct wsi_sleep_timer timer = wsi_sleep_timer_start(device);
+    VkResult result = swapchain->acquire_next_image(swapchain, pAcquireInfo,
+                                                    pImageIndex);
++   wsi_sleep_timer_end(device, timer);
+    if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
+       return result;
+    struct wsi_image *image =
+@@ -2937,9 +2971,14 @@ wsi_QueuePresentKHR(VkQueue _queue, const VkPresentInfoKHR *pPresentInfo)
+ {
+    MESA_TRACE_FUNC();
+    VK_FROM_HANDLE(vk_queue, queue, _queue);
++   struct vk_device *device = queue->base.device;
+ 
+-   return wsi_common_queue_present(queue->base.device->physical->wsi_device,
+-                                   queue, pPresentInfo);
++   struct wsi_sleep_timer timer = wsi_sleep_timer_start(device);
++   VkResult result =
++      wsi_common_queue_present(device->physical->wsi_device,
++                               queue, pPresentInfo);
++   wsi_sleep_timer_end(device, timer);
++   return result;
+ }
+ 
+ VKAPI_ATTR VkResult VKAPI_CALL
+@@ -3688,21 +3727,30 @@ wsi_configure_cpu_image(const struct wsi_swapchain *chain,
+ }
+ 
+ VKAPI_ATTR VkResult VKAPI_CALL
+-wsi_WaitForPresentKHR(VkDevice device, VkSwapchainKHR _swapchain,
++wsi_WaitForPresentKHR(VkDevice _device, VkSwapchainKHR _swapchain,
+                       uint64_t presentId, uint64_t timeout)
+ {
++   VK_FROM_HANDLE(vk_device, device, _device);
+    VK_FROM_HANDLE(wsi_swapchain, swapchain, _swapchain);
+    assert(swapchain->wait_for_present);
+-   return swapchain->wait_for_present(swapchain, presentId, timeout);
++   struct wsi_sleep_timer timer = wsi_sleep_timer_start(device);
++   VkResult result = swapchain->wait_for_present(swapchain, presentId, timeout);
++   wsi_sleep_timer_end(device, timer);
++   return result;
+ }
+ 
+ VKAPI_ATTR VkResult VKAPI_CALL
+-wsi_WaitForPresent2KHR(VkDevice device, VkSwapchainKHR _swapchain,
++wsi_WaitForPresent2KHR(VkDevice _device, VkSwapchainKHR _swapchain,
+                        const VkPresentWait2InfoKHR *info)
+ {
++   VK_FROM_HANDLE(vk_device, device, _device);
+    VK_FROM_HANDLE(wsi_swapchain, swapchain, _swapchain);
+    assert(swapchain->wait_for_present2);
+-   return swapchain->wait_for_present2(swapchain, info->presentId, info->timeout);
++   struct wsi_sleep_timer timer = wsi_sleep_timer_start(device);
++   VkResult result =
++      swapchain->wait_for_present2(swapchain, info->presentId, info->timeout);
++   wsi_sleep_timer_end(device, timer);
++   return result;
+ }
+ 
+ VkImageUsageFlags
+-- 
+2.56.1
+

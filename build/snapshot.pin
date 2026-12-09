@@ -29,4 +29,4 @@
 # The public mash is NOT everything the Steam Frame ships: Valve layers a private holo repo on top.
 # A package leaving this tree is not Valve retiring it, and it can come back: the podman stack was
 # absent from mash-20260401 through mash-20260704 while the Frame kept installing Valve-CI builds.
-https://holo-packages.steamos.cloud/archlinux-deckard/archlinux/mash-20260801.2.pvt
+https://holo-packages.steamos.cloud/archlinux-deckard/archlinux/mash-20260901.2.pvt

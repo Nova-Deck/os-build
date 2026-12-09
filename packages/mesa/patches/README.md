@@ -271,8 +271,8 @@ in the PKGBUILD's `prepare()`.
   operand (network weights in the const file, a bias accumulator) copied it into a GPR with a `mov`
   on every use. src1 and src3 may now be const; src2 never (the cat3 rule after the switch rejects
   it), and relative (`a0.x`) const access stays out. Behind a new `has_dp4acc_const_src` property,
-  set for `a7xx_gen2` only: of our GPUs, the A740 (SM8550). `0021` adds the A750; the A830 and A650
-  compile as before.
+  set for `a7xx_gen2` only: of our GPUs, the A740 (SM8550). `0021` adds the A750 and A830; the A650
+  compiles as before.
   Only shaders with such dot products change (FSR 4's int8 path and the like). The Turnip build id
   moves, so shader caches rebuild once. The disassembler prints a harmless decode warning for these
   instructions with a const source.
@@ -298,11 +298,12 @@ in the PKGBUILD's `prepare()`.
 
   **HW check owed:** a game with FSR 4's int8 path on the A740, with and without it.
 
-- **0021-freedreno-allow-const-src1-src3-for-dp2acc-dp4acc-on-the-a750.patch** — ours, not posted.
-  Sets 0020's `has_dp4acc_const_src` for the A750 (SM8650; the same entry covers the Adreno 753).
-  The A750 has the compliant dp4acc (native sdot, native saturation, different signedness
-  encoding), which the author did not test. It goes in the A750's own properties, not `a7xx_gen3`:
-  the a8xx GPUs (A830 and up) inherit `a7xx_gen3` and stay untested.
+- **0021-freedreno-allow-const-src1-src3-for-dp2acc-dp4acc-on-the-a750-and-a830.patch** — ours, not
+  posted. Sets 0020's `has_dp4acc_const_src` for the A750 (SM8650; the same entry covers the Adreno
+  753) and the A830 (SM8750). Both have the compliant dp4acc (native sdot, native saturation,
+  different signedness encoding), which the author did not test. It goes in those GPUs' own
+  properties, not `a7xx_gen3`: every a8xx GPU inherits that, and the A810, A829, A840 and X2 are
+  untested.
 
   **Synthetic checks** (`tools/mesa-synth`, Pocket FIT (A750), 2026-12-09), the installed driver
   against the same build with the flag also set (`work/ab-mesa/rebuild-gen3.sh`, which set it in
@@ -316,7 +317,13 @@ in the PKGBUILD's `prepare()`.
     throttled); 354 to 286 instructions, 12 registers both; output identical, and identical to
     the A740's.
 
-  **HW check owed:** a game with FSR 4's int8 path on the A750, with and without it.
+  Odin 3 (A830), same day, same test driver (the flag reaches the A830 through `a7xx_gen3` there):
+  - `dot`: 75 variants exact with both drivers; 0 to 720 const `dp4acc`, none as src2 or
+    relatively; everything uniform 79 to 47 instructions. No GPU fault or hangcheck in dmesg.
+  - `dot-perf`: 17.409 to 10.149 ms at a pinned 660 MHz, 10.447 to 6.091 ms at 1100 MHz (-41.7% at
+    both); 387 to 319 instructions, 12 registers both; output identical to the A740's and A750's.
+
+  **HW check owed:** a game with FSR 4's int8 path on the A750 or A830, with and without it.
 
 ## Dropped
 

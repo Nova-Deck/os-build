@@ -239,11 +239,30 @@ in the PKGBUILD's `prepare()`.
   - In the android build, Android's loader owns the swapchain and Mesa's WSI entry points are never
     called, so every Android app counts as unpaced: auto behaves as always there.
 
-  **HW check owed:** a Vulkan game that blocks on the GPU should boost; a game capped at 30 should
-  keep today's GPU clock, with Steam's scaling filter off and on (the gamescope case above); an
-  uncapped GPU-bound game should not lose fps. GPU clock from devfreq `cur_freq`, power from the
-  battery. If the gamescope case boosts, `tu_wait_deadline=0` for gamescope in drirc is the
-  narrow fix.
+  **Synthetic checks** (`tools/mesa-synth` `deadline`, Pocket ACE (A740), kernel 7.3.8 with `0290`,
+  2026-12-09, session frozen, GPU clock left to `simple_ondemand`). A frame loop that blocks on a
+  compute load (8.85 ms at 220 MHz), then spends 10 ms on the CPU; 600 frames, median of 2
+  interleaved rounds, after a warm-up:
+  - `tu_wait_deadline=0`: 220 MHz the whole run, load 8.85 ms, 2.87 W from the battery.
+  - auto and always, no swapchain: 1000 MHz, load 1.95 ms, 3.78 / 3.80 W. Each deadline doubles
+    the clock it finds, so back-to-back waits reach the top within a few frames; the governor
+    alone left this 47%-busy load at the bottom.
+  - 8 ms of each frame busy outside any swapchain (gamescope's shape): off 220 MHz 2.98 W, auto
+    1000 MHz 4.12 W. So the first caveat above is what the detector does: confirmed for the shape,
+    not yet for gamescope's own composite waits.
+  - 8 ms of each frame in `vkAcquireNextImageKHR` (a headless swapchain with every image held):
+    auto stays at 220 MHz (3.09 W) after its first 250 ms window, which boosts once (6.6 ms vs
+    8.85 ms for the first 128 frames); always still goes to 1000 MHz (4.26 W).
+  - 0.5 ms of each frame in acquire, under the 5% mark: auto boosts (1000 MHz).
+  - The boost holds in every block of 128 submits, on a ring long past its first wrap: the case
+    `0290` fixes. Not A/B'd against a kernel without it.
+  qcom-battmgr's `power_now` is stale on this board (a constant 42 W); the watts are
+  `current_now` x `voltage_now`.
+
+  **HW check owed:** a game capped at 30 should keep today's GPU clock, with Steam's scaling filter
+  off and on (gamescope's composite waits); an uncapped GPU-bound game should not lose fps; a
+  Vulkan game that blocks on the GPU should boost. If the gamescope case boosts,
+  `tu_wait_deadline=0` for gamescope in drirc is the narrow fix.
 
 - **0020-ir3-allow-const-src1-src3-for-dp2acc-dp4acc-on-a7xx-gen2.patch** — zrprod9-cmyk, armada
   PR #814 (merged 2026-12-08, their `0027`), not posted upstream, body identical. `ir3_valid_flags()`
@@ -262,8 +281,21 @@ in the PKGBUILD's `prepare()`.
   frames; dEQP-VK integer dot product tests (1394) unchanged; their const-operand test, 294 912
   results against the CPU, 0 mismatches, 53 of 53 dot products taking a const source.
 
-  **HW check owed:** not run on our boards. A740 only: a game with FSR 4's int8 path, with and
-  without it.
+  **Synthetic checks** (`tools/mesa-synth` `dot` / `dot-perf`, Pocket ACE (A740), 2026-12-09),
+  against the same build with only 0020 reversed (`work/ab-mesa/rebuild-0020.sh`):
+  - `dot`: 75 variants (udot / sudot / sdot, plain / + c / AccSat, each operand from a register, a
+    uniform at a fixed index or a uniform at a per-invocation index), 65 536 results each, exact
+    with both drivers on edge-heavy inputs. Baseline: no `dp4acc` reads a const. With 0020: 560 do,
+    none as src2 and none relatively. Where a uniform is src1 or src3 the shader shrinks (sudot + c
+    with both uniform 104 to 78 instructions, everything uniform 78 to 46); uniform src2,
+    per-invocation indices and sdot (no native sdot on the A740: lowered to ALU) compile the same.
+    An immediate accumulator (the 0 of a plain dot) also comes from the const file now.
+  - `dot-perf`: an int8 layer loop with uniform weights and bias (65 536 invocations x 1536 rounds
+    x 64 `dp4acc`), GPU pinned at 680 MHz, session frozen, 5 interleaved rounds: 17.126 to 10.340
+    ms (-39.6%), every round within 2 us; 354 to 286 instructions (69 to 1 mov), 12 registers
+    both; identical output.
+
+  **HW check owed:** a game with FSR 4's int8 path on the A740, with and without it.
 
 ## Dropped
 

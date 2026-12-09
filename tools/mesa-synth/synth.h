@@ -40,12 +40,27 @@
     X(vkCmdSetScissor) X(vkCmdBindVertexBuffers)                                                   \
     X(vkCmdSetDepthTestEnable) X(vkCmdSetDepthWriteEnable) X(vkCmdSetDepthCompareOp)               \
     X(vkCmdClearDepthStencilImage) X(vkCmdCopyBuffer) X(vkCmdFillBuffer) X(vkCmdCopyImage)         \
-    X(vkFlushMappedMemoryRanges) X(vkInvalidateMappedMemoryRanges)
+    X(vkFlushMappedMemoryRanges) X(vkInvalidateMappedMemoryRanges)                                \
+    X(vkDestroyFence) X(vkDestroyQueryPool)
 
 #define DECL_FN(n) extern PFN_##n n;
 VK_INST_FUNCS(DECL_FN)
 VK_DEV_FUNCS(DECL_FN)
 extern PFN_vkCmdSetPatchControlPointsEXT vkCmdSetPatchControlPointsEXT;
+
+// Optional entry points, NULL unless the test that needs them asked for them (Ctx.want_*).
+#define VK_WSI_INST_FUNCS(X)                                                                       \
+    X(vkCreateHeadlessSurfaceEXT) X(vkDestroySurfaceKHR)                                           \
+    X(vkGetPhysicalDeviceSurfaceCapabilitiesKHR) X(vkGetPhysicalDeviceSurfaceFormatsKHR)
+#define VK_WSI_DEV_FUNCS(X)                                                                        \
+    X(vkCreateSwapchainKHR) X(vkDestroySwapchainKHR) X(vkGetSwapchainImagesKHR)                    \
+    X(vkAcquireNextImageKHR)
+#define VK_EXEC_DEV_FUNCS(X)                                                                       \
+    X(vkGetPipelineExecutablePropertiesKHR) X(vkGetPipelineExecutableStatisticsKHR)                \
+    X(vkGetPipelineExecutableInternalRepresentationsKHR)
+VK_WSI_INST_FUNCS(DECL_FN)
+VK_WSI_DEV_FUNCS(DECL_FN)
+VK_EXEC_DEV_FUNCS(DECL_FN)
 #undef DECL_FN
 
 // ---- the one device every test shares ------------------------------------------------------------
@@ -68,6 +83,9 @@ typedef struct {
     VkCommandBuffer cb;
     VkFence fence;
     VkDescriptorPool dpool;
+    // Set before vk_init by the tests that need them; has_* says whether the device gave them.
+    bool want_wsi, has_wsi;               // VK_EXT_headless_surface + VK_KHR_swapchain (deadline)
+    bool want_exec_props, has_exec_props; // VK_KHR_pipeline_executable_properties (dot)
 } Ctx;
 extern Ctx C;
 
@@ -155,3 +173,6 @@ void test_gl_ubwc(void);
 void test_gl_tess(void);
 void test_coherent(void);
 void test_lrz(int iterations);
+void test_dot(void);
+void test_dot_perf(void);
+void test_deadline(void);

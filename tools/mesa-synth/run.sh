@@ -7,6 +7,11 @@
 #   run.sh coherent         flush / invalidate cost and correctness per memory type, both drivers
 #   run.sh lrz [N]          N LRZ iterations (default 300) per driver, default and TU_DEBUG=gmem,
 #                           counting GPU hangs and faults in dmesg around each run (needs root)
+#   run.sh dot              int8 dot products with uniform operands, exact, both drivers, and per
+#                           variant how many dp*acc read a const and the instruction count
+#   run.sh dot-perf [N]     GPU time of the int8 dot loop, N interleaved rounds per driver (default 5)
+#   run.sh deadline [N]     the fence-wait deadline matrix (tu_wait_deadline x pacing), N
+#                           interleaved rounds (default 2): GPU time, GPU clock, battery draw
 #
 # A second driver to compare against goes in $AB (default /tmp/ab): an unpacked mesa tree with
 # usr/lib/libvulkan_freedreno.so, usr/lib/libEGL_mesa.so.0 + libgallium, and the icd.json /
@@ -138,10 +143,100 @@ baseline|$(base_env)"
     done
 }
 
+dot() {
+    echo "== installed driver"
+    "$BIN" dot > "$OUT/dot-installed.txt" 2>&1 || true
+    grep -E '^(PASS|FAIL|SKIP|FATAL|METRIC)' "$OUT/dot-installed.txt"
+    [ -f "$AB/icd.json" ] || return 0
+    echo "== baseline driver ($AB)"
+    env $(base_env) "$BIN" dot > "$OUT/dot-base.txt" 2>&1 || true
+    grep -E '^(PASS|FAIL|SKIP|FATAL|METRIC)' "$OUT/dot-base.txt"
+    echo
+    printf '%-24s %21s   %21s\n' "" "installed" "baseline"
+    printf '%-24s %10s %10s   %10s %10s\n' variant const-dp inst const-dp inst
+    awk '$1 == "INFO" && $2 ~ /^dot-/ {
+             k = $2; sub(":", "", k)
+             for (i = 3; i < NF; i++) { if ($(i+1) == "read") c = $i; if ($i == "inst") n = $(i+1) }
+             d = FILENAME ~ /base/ ? "b" : "i"; C[d, k] = c; N[d, k] = n; K[k] = 1 }
+         END { for (k in K) printf "%-24s %10s %10s   %10s %10s\n", k, C["i", k], N["i", k], C["b", k], N["b", k] }' \
+        "$OUT/dot-installed.txt" "$OUT/dot-base.txt" | sort
+}
+
+dot_perf() {
+    rounds=${1:-5}
+    drivers="installed|"
+    [ -f "$AB/icd.json" ] && drivers="$drivers
+baseline|$(base_env)"
+    : > "$OUT/dot-perf.tsv"
+    r=1
+    while [ "$r" -le "$rounds" ]; do
+        echo "$drivers" | while IFS='|' read -r drv envs; do
+            log="$OUT/dot-perf-$drv-$r.txt"
+            env $envs "$BIN" dot-perf > "$log" 2>&1 || { echo "  $drv FAILED, see $log"; tail -3 "$log"; }
+            echo "round $r $drv: $(freq) $(grep -E '^METRIC dot-perf-ms' "$log")"
+            awk -v d="$drv" '$1 == "METRIC" { print d "\t" $2 "\t" $3 }' "$log" >> "$OUT/dot-perf.tsv"
+        done
+        r=$((r + 1))
+    done
+    grep -h '^INFO dot-perf: [0-9]* dp' "$OUT"/dot-perf-*-1.txt || true
+    awk -F'\t' '{ v[$1, $2] = v[$1, $2] " " $3; k[$2] = 1; d[$1] = 1 }
+         END { for (m in k) { printf "%-16s", m; for (x in d) printf "  %s:%s", x, v[x, m]; print "" } }' \
+        "$OUT/dot-perf.tsv" | sort
+}
+
+# name | tu_wait_deadline | ms of the frame gap spent pacing | 1 = that time is in vkAcquireNextImageKHR
+DEADLINE_MODES="off|0|0|0
+auto|1|0|0
+always|2|0|0
+off-busy8|0|8|0
+auto-busy8|1|8|0
+auto-paced8|1|8|1
+always-paced8|2|8|1
+auto-light|1|0.5|1"
+
+deadline() {
+    rounds=${1:-2}
+    : > "$OUT/deadline.tsv"
+    r=1
+    while [ "$r" -le "$rounds" ]; do
+        echo "$DEADLINE_MODES" | while IFS='|' read -r name mode pace sc; do
+            log="$OUT/deadline-$name-$r.txt"
+            echo "round $r $name: $(freq)"
+            env tu_wait_deadline="$mode" MESASYNTH_PACE_MS="$pace" MESASYNTH_SWAPCHAIN="$sc" \
+                "$BIN" deadline > "$log" 2>&1 || { echo "  FAILED, see $log"; tail -3 "$log"; }
+            awk -v m="$name" -v r="$r" '$1 == "METRIC" { print m "\t" r "\t" $2 "\t" $3 }' "$log" >> "$OUT/deadline.tsv"
+        done
+        r=$((r + 1))
+    done
+    python3 -I - "$OUT" "$DEADLINE_MODES" <<'EOF'
+import sys, os, statistics, collections
+out, modes = sys.argv[1], [l.split("|") for l in sys.argv[2].splitlines()]
+v = collections.defaultdict(list)
+for line in open(os.path.join(out, "deadline.tsv")):
+    m, r, k, x = line.rstrip("\n").split("\t")
+    v[(m, k)].append(float(x))
+expect = {"off": "no", "auto": "yes", "always": "yes", "off-busy8": "no", "auto-busy8": "yes",
+          "auto-paced8": "no", "always-paced8": "yes", "auto-light": "yes"}
+cols = [("deadline-gpu-ms", "gpu ms"), ("deadline-wait-ms", "wait ms"), ("deadline-mhz", "MHz"),
+        ("deadline-mhz-max", "MHz max"), ("deadline-watts", "W")]
+print("\nmedian over rounds; 'boost?' is what 0019 should do in that mode")
+print("%-14s %7s" % ("mode", "boost?") + "".join("%10s" % c[1] for c in cols))
+for name, mode, pace, sc in modes:
+    row = "%-14s %7s" % (name, expect.get(name, "?"))
+    for k, _ in cols:
+        x = v.get((name, k))
+        row += "%10.3f" % statistics.median(x) if x else "%10s" % "-"
+    print(row)
+EOF
+}
+
 case "${1:-}" in
     check) check ;;
     autotune) shift; autotune "$@" ;;
     coherent) coherent ;;
     lrz) shift; lrz "$@" ;;
-    *) echo "usage: $0 check | autotune [rounds] | coherent | lrz [iterations]" >&2; exit 2 ;;
+    dot) dot ;;
+    dot-perf) shift; dot_perf "$@" ;;
+    deadline) shift; deadline "$@" ;;
+    *) echo "usage: $0 check | autotune [rounds] | coherent | lrz [iterations] | dot | dot-perf [rounds] | deadline [rounds]" >&2; exit 2 ;;
 esac

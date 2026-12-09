@@ -13,8 +13,11 @@
 #define DEF_FN(n) PFN_##n n;
 VK_INST_FUNCS(DEF_FN)
 VK_DEV_FUNCS(DEF_FN)
-#undef DEF_FN
 PFN_vkCmdSetPatchControlPointsEXT vkCmdSetPatchControlPointsEXT;
+VK_WSI_INST_FUNCS(DEF_FN)
+VK_WSI_DEV_FUNCS(DEF_FN)
+VK_EXEC_DEV_FUNCS(DEF_FN)
+#undef DEF_FN
 
 Ctx C;
 
@@ -135,6 +138,20 @@ static bool has_ext(const char *name)
     return found;
 }
 
+static bool has_inst_ext(PFN_vkGetInstanceProcAddr gipa, const char *name)
+{
+    PFN_vkEnumerateInstanceExtensionProperties enumerate =
+        (PFN_vkEnumerateInstanceExtensionProperties)gipa(NULL, "vkEnumerateInstanceExtensionProperties");
+    uint32_t n = 0;
+    if (!enumerate || enumerate(NULL, &n, NULL) != VK_SUCCESS) return false;
+    VkExtensionProperties *e = calloc(n, sizeof(*e));
+    enumerate(NULL, &n, e);
+    bool found = false;
+    for (uint32_t i = 0; i < n && !found; i++) found = !strcmp(e[i].extensionName, name);
+    free(e);
+    return found;
+}
+
 void vk_init(void)
 {
     void *lib = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
@@ -145,14 +162,28 @@ void vk_init(void)
     VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
                              .pApplicationName = "mesasynth",
                              .apiVersion = VK_API_VERSION_1_3};
+    const char *iexts[2];
+    uint32_t niext = 0;
+    if (C.want_wsi && has_inst_ext(gipa, VK_KHR_SURFACE_EXTENSION_NAME) &&
+        has_inst_ext(gipa, VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME)) {
+        iexts[niext++] = VK_KHR_SURFACE_EXTENSION_NAME;
+        iexts[niext++] = VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME;
+    }
     VkInstanceCreateInfo ici = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
-                                .pApplicationInfo = &app};
+                                .pApplicationInfo = &app,
+                                .enabledExtensionCount = niext,
+                                .ppEnabledExtensionNames = iexts};
     VKCHECK(create(&ici, NULL, &C.inst));
 #define LOAD_I(n)                                                                                  \
     n = (PFN_##n)gipa(C.inst, #n);                                                                 \
     if (!n) die("missing %s", #n);
     VK_INST_FUNCS(LOAD_I)
 #undef LOAD_I
+    if (niext) {
+#define LOAD_IO(n) n = (PFN_##n)gipa(C.inst, #n);
+        VK_WSI_INST_FUNCS(LOAD_IO)
+#undef LOAD_IO
+    }
 
     uint32_t npd = 8;
     VkPhysicalDevice pds[8];
@@ -171,8 +202,14 @@ void vk_init(void)
     // the tests decide for themselves whether a feature they need is missing.
     C.has_eds2 = has_ext(VK_EXT_EXTENDED_DYNAMIC_STATE_2_EXTENSION_NAME);
     C.eds2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_2_FEATURES_EXT;
+    C.has_exec_props = C.want_exec_props &&
+                       has_ext(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
+    C.has_wsi = niext && has_ext(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR exec = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR,
+        .pNext = C.has_eds2 ? &C.eds2 : NULL};
     C.f13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
-    C.f13.pNext = C.has_eds2 ? &C.eds2 : NULL;
+    C.f13.pNext = C.has_exec_props ? (void *)&exec : C.has_eds2 ? (void *)&C.eds2 : NULL;
     C.f12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
     C.f12.pNext = &C.f13;
     C.f11.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
@@ -201,9 +238,11 @@ void vk_init(void)
                                    .queueFamilyIndex = C.qf,
                                    .queueCount = 1,
                                    .pQueuePriorities = &prio};
-    const char *exts[1];
+    const char *exts[3];
     uint32_t next = 0;
     if (C.has_eds2) exts[next++] = VK_EXT_EXTENDED_DYNAMIC_STATE_2_EXTENSION_NAME;
+    if (C.has_exec_props) exts[next++] = VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME;
+    if (C.has_wsi) exts[next++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
     VkDeviceCreateInfo dci = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
                               .pNext = &C.f2,
                               .queueCreateInfoCount = 1,
@@ -211,6 +250,7 @@ void vk_init(void)
                               .enabledExtensionCount = next,
                               .ppEnabledExtensionNames = exts};
     VKCHECK(vkCreateDevice(C.pd, &dci, NULL, &C.dev));
+    C.f13.pNext = C.has_eds2 ? &C.eds2 : NULL; // exec lives on this stack frame only
 #define LOAD_D(n)                                                                                  \
     n = (PFN_##n)vkGetDeviceProcAddr(C.dev, #n);                                                   \
     if (!n) die("missing %s", #n);
@@ -219,6 +259,14 @@ void vk_init(void)
     if (C.has_eds2)
         vkCmdSetPatchControlPointsEXT = (PFN_vkCmdSetPatchControlPointsEXT)vkGetDeviceProcAddr(
             C.dev, "vkCmdSetPatchControlPointsEXT");
+#define LOAD_DO(n) n = (PFN_##n)vkGetDeviceProcAddr(C.dev, #n);
+    if (C.has_wsi) {
+        VK_WSI_DEV_FUNCS(LOAD_DO)
+    }
+    if (C.has_exec_props) {
+        VK_EXEC_DEV_FUNCS(LOAD_DO)
+    }
+#undef LOAD_DO
     vkGetDeviceQueue(C.dev, C.qf, 0, &C.q);
 
     VkCommandPoolCreateInfo cpci = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,

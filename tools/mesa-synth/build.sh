@@ -18,6 +18,6 @@ HDRS=${MESA_INCLUDE:-$(cd "$ROOT" && ls -d work/overlay-build/aarch64/mesa/src/m
 mkdir -p "$ROOT/work/mesa-synth"
 docker run --rm -v "$ROOT:/src" -w /src novadeck-build -c \
     "aarch64-linux-gnu-gcc -O2 -std=gnu11 -Wall -Wextra -Werror -Wno-missing-field-initializers \
-        -I '$HDRS' -o work/mesa-synth/mesasynth tools/mesa-synth/*.c -ldl -lm"
+        -I '$HDRS' -o work/mesa-synth/mesasynth tools/mesa-synth/*.c -ldl -lm -pthread"
 cp "$ROOT"/tools/mesa-synth/{run,pin-gpu,freeze-session,gpu-busy,mode-env}.sh "$ROOT/work/mesa-synth/"
 echo "built work/mesa-synth/mesasynth (headers: $HDRS)"

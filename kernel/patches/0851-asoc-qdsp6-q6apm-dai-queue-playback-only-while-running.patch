@@ -1,0 +1,88 @@
+From: gennro <3684917+gennro@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 19:02:39 -0600
+Subject: [PATCH] ASoC: qdsp6: q6apm-dai: queue playback buffers only while the stream runs
+
+q6apm_dai_ack() sends the DSP one write per period between queue_ptr
+and appl_ptr. Upstream commit cab45ab95ce7 ("ASoC: qcom: q6apm-dai:
+reset queue ptr on trigger stop") clears queue_ptr at TRIGGER_STOP,
+but appl_ptr is only rebased at the next prepare. ALSA keeps taking
+appl_ptr updates in between: the driver sets SNDRV_PCM_INFO_SYNC_APPLPTR,
+so alsa-lib's mmap commit goes through SYNC_PTR, which calls .ack in
+the XRUN and SETUP states, and nothing here checks the stream state.
+A commit that lands after an xrun stop therefore sees appl_ptr - 0,
+the whole stream position, and queues appl_ptr / period_size writes:
+on a 480-frame period after a few minutes of playback, tens of
+thousands of DATA_CMD_WR_SH_MEM_EP_DATA_BUFFER_V2 to a graph that is
+still running in the DSP (the stop does not stop the graph).
+rpmsg_trysend() fails with -EBUSY once the ADSP's glink intents are
+used up, and the APM then stops answering: the next prepare's
+GRAPH_STOP, SET_CFG and CLOSE all time out and audio is gone until
+reboot.
+
+Seen on an SM8750 handheld with a game holding the mic open while the
+speaker plays: the capture side xruns constantly, PipeWire recovers
+stream after stream, and within minutes the log shows
+
+  q6apm-dai ...: Error queuing playback buffer -16
+  qcom-apm gprsvc:service:2:1: CMD timeout for [1001003] opcode
+  qcom-apm gprsvc:service:2:1: CMD timeout for [1001006] opcode
+  q6apm-lpass-dais ...: Failed to set media format -110
+
+Queue only while the stream is RUNNING in the driver (prepare to stop).
+Whatever is written after a stop is dropped by the prepare that has to
+follow. Reset queue_ptr in prepare as well, as q6asm-dai does: ALSA
+rebases appl_ptr to 0 on every prepare, including a second prepare
+with no stop in between, and the old graph and its queued buffers are
+torn down there. Compute the gap with the boundary wrap, and refuse
+with -EPIPE (an xrun, so userspace re-prepares) rather than flood the
+DSP if it is ever more than one ring.
+---
+ sound/soc/qcom/qdsp6/q6apm-dai.c |   24 +++++++++++++++++++++++-
+ 1 file changed, 23 insertions(+), 1 deletion(-)
+
+--- a/sound/soc/qcom/qdsp6/q6apm-dai.c
++++ b/sound/soc/qcom/qdsp6/q6apm-dai.c
+@@ -243,6 +243,8 @@
+ 	}
+ 
+ 	prtd->last_pos_index = 0;
++	/* ALSA resets appl_ptr for every prepare, including xrun recovery. */
++	prtd->queue_ptr = 0;
+ 	prtd->pcm_count = snd_pcm_lib_period_bytes(substream);
+ 	if (q6apm_is_graph_in_push_pull_mode(prtd->graph)) {
+ 		if (prtd->pcm_size != prtd->push_pull_size) {
+@@ -315,13 +317,33 @@
+ {
+ 	struct snd_pcm_runtime *runtime = substream->runtime;
+ 	struct q6apm_dai_rtd *prtd = runtime->private_data;
++	snd_pcm_sframes_t queued;
+ 	int i, ret = 0, avail_periods;
+ 
++	/*
++	 * SYNC_APPLPTR sends every appl_ptr update through SYNC_PTR, which
++	 * calls .ack in any state: before prepare, and in XRUN or SETUP after
++	 * a stop. The stop reset queue_ptr but not appl_ptr (that only happens
++	 * at the next prepare), so appl_ptr - queue_ptr would be the whole
++	 * stream position and the loop below would send the DSP one write per
++	 * period ever played, until the GPR channel runs out of intents
++	 * (-EBUSY) and the APM stops answering. Data written there is dropped
++	 * by the prepare that has to follow anyway.
++	 */
++	if (prtd->state != Q6APM_STREAM_RUNNING)
++		return 0;
++
+ 	if (q6apm_is_graph_in_push_pull_mode(prtd->graph))
+ 		return 0;
+ 
+ 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
+-		avail_periods = (runtime->control->appl_ptr - prtd->queue_ptr)/runtime->period_size;
++		queued = runtime->control->appl_ptr - prtd->queue_ptr;
++		if (queued < 0)
++			queued += runtime->boundary;
++		avail_periods = queued / runtime->period_size;
++		/* The DSP never holds more than the ring; anything else is a bug */
++		if (WARN_ON_ONCE(avail_periods > runtime->periods))
++			return -EPIPE;
+ 		for (i = 0; i < avail_periods; i++) {
+ 			ret = q6apm_write_async(prtd->graph, prtd->pcm_count, 0, 0, NO_TIMESTAMP);
+ 			if (ret < 0) {

@@ -30,15 +30,12 @@ Signed-off-by: sunshineinabox <aqemail@gmail.com>
 
 [novadeck: retroforge os-build 1098 @ bc04f82, adapted. This tree has no AR50_LITE
 platform (no v7.4 backport), so only SM8250 sets cached_dec_capture; the field sits after no_aon
-in this tree's struct iris_platform_data. The iris_vidc.c changes are identical.]
+in this tree's struct iris_platform_data. The iris_vidc.c changes are identical. Context
+regenerated 2026-12-11 on 1108's v3 2/5, which rewrote the max_num_buffers line above
+the allow_cache_hints hunk.]
 ---
- .../platform/qcom/iris/iris_platform_common.h      |  2 ++
- .../media/platform/qcom/iris/iris_platform_vpu2.c  |  1 +
- drivers/media/platform/qcom/iris/iris_vidc.c       | 38 ++++++++++++++++++++--
- 3 files changed, 39 insertions(+), 2 deletions(-)
-
 diff --git a/drivers/media/platform/qcom/iris/iris_platform_common.h b/drivers/media/platform/qcom/iris/iris_platform_common.h
-index 95e02feca..546208b52 100644
+index 95e02fe..546208b 100644
 --- a/drivers/media/platform/qcom/iris/iris_platform_common.h
 +++ b/drivers/media/platform/qcom/iris/iris_platform_common.h
 @@ -337,6 +337,8 @@ struct iris_platform_data {
@@ -51,7 +48,7 @@ index 95e02feca..546208b52 100644
  	/* max number of macroblocks per frame supported */
  	u32 max_core_mbpf;
 diff --git a/drivers/media/platform/qcom/iris/iris_platform_vpu2.c b/drivers/media/platform/qcom/iris/iris_platform_vpu2.c
-index cfff647cf..79375f697 100644
+index cfff647..79375f6 100644
 --- a/drivers/media/platform/qcom/iris/iris_platform_vpu2.c
 +++ b/drivers/media/platform/qcom/iris/iris_platform_vpu2.c
 @@ -152,6 +152,7 @@ const struct iris_platform_data sm8250_data = {
@@ -63,11 +60,11 @@ index cfff647cf..79375f697 100644
  	.max_core_mbpf = NUM_MBS_8K,
  	.max_core_mbps = ((7680 * 4320) / 256) * 60,
 diff --git a/drivers/media/platform/qcom/iris/iris_vidc.c b/drivers/media/platform/qcom/iris/iris_vidc.c
-index db7d472dc..98d48b924 100644
+index c715df2..cac995c 100644
 --- a/drivers/media/platform/qcom/iris/iris_vidc.c
 +++ b/drivers/media/platform/qcom/iris/iris_vidc.c
-@@ -144,6 +144,9 @@ iris_m2m_queue_init(void *priv, struct vb2_queue *src_vq, struct vb2_queue *dst_
- 		dst_vq->max_num_buffers = DEFAULT_MAX_HOST_BUF_COUNT;
+@@ -149,6 +149,9 @@ iris_m2m_queue_init(void *priv, struct vb2_queue *src_vq, struct vb2_queue *dst_
+ 		dst_vq->max_num_buffers = caps[OUTPUT_BUF_HOST_MAX_COUNT].value;
  	dst_vq->dev = inst->core->dev;
  	dst_vq->lock = &inst->ctx_q_lock;
 +	if (inst->domain == DECODER &&
@@ -76,7 +73,7 @@ index db7d472dc..98d48b924 100644
  
  	return vb2_queue_init(dst_vq);
  }
-@@ -406,6 +409,37 @@ static int iris_g_fmt_vid_mplane(struct file *filp, void *fh, struct v4l2_format
+@@ -411,6 +414,37 @@ static int iris_g_fmt_vid_mplane(struct file *filp, void *fh, struct v4l2_format
  	return ret;
  }
  
@@ -114,7 +111,7 @@ index db7d472dc..98d48b924 100644
  static int iris_enum_framesizes(struct file *filp, void *fh,
  				struct v4l2_frmsizeenum *fsize)
  {
-@@ -712,9 +746,9 @@ static const struct v4l2_ioctl_ops iris_v4l2_ioctl_ops_dec = {
+@@ -717,9 +751,9 @@ static const struct v4l2_ioctl_ops iris_v4l2_ioctl_ops_dec = {
  	.vidioc_g_fmt_vid_cap_mplane    = iris_g_fmt_vid_mplane,
  	.vidioc_g_fmt_vid_out_mplane    = iris_g_fmt_vid_mplane,
  	.vidioc_enum_framesizes         = iris_enum_framesizes,

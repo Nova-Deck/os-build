@@ -1,37 +1,45 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Xilin Wu <sophon@radxa.com>
-Date: Thu, 29 Oct 2026 11:58:05 +0800
+Date: Fri, 11 Dec 2026 15:48:24 +0800
 Subject: [PATCH] media: iris: HFI gen2 features and fixes for VA-API
 
-Xilin Wu, "[PATCH 0/5] media: iris: HFI gen2 features and fixes for
-VA-API" v1, <20261029-iris-va-fixes-v1-0-44a2783f782b@radxa.com>,
+Xilin Wu, "[PATCH v3 0/5] media: iris: HFI gen2 features and fixes for
+VA-API", <20261211-iris-va-fixes-v3-0-41b1b1b554d4@radxa.com>,
 patches 2-5 squashed. They make qcom-va-driver work on gen2:
 
 2/5 media: iris: allow larger capture buffer pools on HFI gen2
-    <20261029-iris-va-fixes-v1-2-44a2783f782b@radxa.com>
+    Reviewed-by: Vikash Garodia <vikash.garodia@oss.qualcomm.com>
 3/5 media: iris: Add deblocking filter controls for HFI gen2
-    <20261029-iris-va-fixes-v1-3-44a2783f782b@radxa.com>
+    Reviewed-by: Vishnu Reddy <busanna.reddy@oss.qualcomm.com>
+    Tested-by: sakimidare <ssmzhn@163.com>
 4/5 media: iris: Preserve timestamps on error buffers
-    <20261029-iris-va-fixes-v1-4-44a2783f782b@radxa.com>
     Reviewed-by: Bryan O'Donoghue <bryan.odonoghue@linaro.org>
+    Reviewed-by: Vishnu Reddy <busanna.reddy@oss.qualcomm.com>
+    Reviewed-by: Vikash Garodia <vikash.garodia@oss.qualcomm.com>
+    Tested-by: sakimidare <ssmzhn@163.com>
 5/5 media: iris: Recycle decoder buffers for non-display pictures
-    <20261029-iris-va-fixes-v1-5-44a2783f782b@radxa.com>
+    Tested-by: sakimidare <ssmzhn@163.com>
 
 1/5 (decode-order output on gen2, Ack Nicolas Dufresne) is NOT taken:
-1092 adds the same two controls and the same HFI_PROP_DECODE_ORDER_OUTPUT,
-sent only once a client sets them, to inst_fw_cap_sm8550_dec, the
-decoder table of every gen2 SoC novadeck ships. 1/5 also covers Milos,
-which no board uses.
+1092 adds the same two controls and HFI_PROP_DECODE_ORDER_OUTPUT to
+inst_fw_cap_sm8550_dec, the decoder table of every gen2 SoC novadeck
+ships, and already sends it through the cap's .set callback, as v3 1/5
+now does.
 
-Bodies identical, except 5/5's last hunk in
-iris_hfi_gen2_handle_output_buffer(), placed by hand: 1102 had already
-widened the zero-size error check to PSC_LAST. 5/5 rewrites that check as
-buf->flags & V4L2_BUF_FLAG_LAST, which iris_hfi_gen2_get_driver_buffer_flags()
-sets for both LAST and PSC_LAST, so 1102's behaviour is kept.
+2/5 in v3 adds OUTPUT_BUF_HOST_MAX_COUNT to the gen2 decoder cap tables
+and sizes the CAPTURE queue from that cap, where v1 hard-coded 64 for
+gen2 decoders. So gen2 decoders now also send
+HFI_PROP_BUFFER_HOST_MAX_COUNT (64) on the output port, and gen2
+encoders, whose tables already carry the cap, get a CAPTURE maximum of
+64 instead of vb2's 32. Its hunk for inst_fw_cap_gen2_ar50lt_dec is
+dropped: this tree has no AR50LT platform.
 
-Review on the list (open as of 2026-11-21): 2/5, why decoder-only and why
-not keep the maximum in the platform data; 5/5, fluster results asked
-for. Bryan O'Donoghue, 2026-11-17: "close to mergable".
+3/5-5/5 are unchanged from v1. Bodies identical, except 5/5's last hunk
+in iris_hfi_gen2_handle_output_buffer(), placed by hand: 1102 had
+already widened the zero-size error check to PSC_LAST. 5/5 rewrites that
+check as buf->flags & V4L2_BUF_FLAG_LAST, which
+iris_hfi_gen2_get_driver_buffer_flags() sets for both LAST and
+PSC_LAST, so 1102's behaviour is kept.
 
 Signed-off-by: Xilin Wu <sophon@radxa.com>
 ---
@@ -172,10 +180,27 @@ index ab89bea..3661483 100644
  int iris_set_max_qp(struct iris_inst *inst, enum platform_inst_fw_cap_type cap_id);
  int iris_set_frame_qp(struct iris_inst *inst, enum platform_inst_fw_cap_type cap_id);
 diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen2.c b/drivers/media/platform/qcom/iris/iris_hfi_gen2.c
-index 4e141e6..c727f3a 100644
+index 4e141e6..4715c9a 100644
 --- a/drivers/media/platform/qcom/iris/iris_hfi_gen2.c
 +++ b/drivers/media/platform/qcom/iris/iris_hfi_gen2.c
-@@ -353,6 +353,64 @@ static const struct platform_inst_fw_cap inst_fw_cap_milos_enc[] = {
+@@ -133,6 +133,16 @@ static const struct platform_inst_fw_cap inst_fw_cap_milos_dec[] = {
+ 		.flags = CAP_FLAG_INPUT_PORT,
+ 		.set = iris_set_u32,
+ 	},
++	{
++		.cap_id = OUTPUT_BUF_HOST_MAX_COUNT,
++		.min = DEFAULT_MAX_HOST_BUF_COUNT,
++		.max = DEFAULT_MAX_HOST_BURST_BUF_COUNT,
++		.step_or_mask = 1,
++		.value = DEFAULT_MAX_HOST_BUF_COUNT,
++		.hfi_id = HFI_PROP_BUFFER_HOST_MAX_COUNT,
++		.flags = CAP_FLAG_OUTPUT_PORT,
++		.set = iris_set_u32,
++	},
+ 	{
+ 		.cap_id = STAGE,
+ 		.min = STAGE_1,
+@@ -353,6 +363,64 @@ static const struct platform_inst_fw_cap inst_fw_cap_milos_enc[] = {
  		.flags = CAP_FLAG_OUTPUT_PORT | CAP_FLAG_MENU,
  		.set = iris_set_entropy_mode_gen2,
  	},
@@ -240,7 +265,24 @@ index 4e141e6..c727f3a 100644
  	{
  		.cap_id = MIN_FRAME_QP_H264,
  		.min = MIN_QP_8BIT,
-@@ -1305,6 +1363,64 @@ static const struct platform_inst_fw_cap inst_fw_cap_sm8550_enc[] = {
+@@ -1051,6 +1119,16 @@ static const struct platform_inst_fw_cap inst_fw_cap_sm8550_dec[] = {
+ 		.flags = CAP_FLAG_INPUT_PORT,
+ 		.set = iris_set_u32,
+ 	},
++	{
++		.cap_id = OUTPUT_BUF_HOST_MAX_COUNT,
++		.min = DEFAULT_MAX_HOST_BUF_COUNT,
++		.max = DEFAULT_MAX_HOST_BURST_BUF_COUNT,
++		.step_or_mask = 1,
++		.value = DEFAULT_MAX_HOST_BUF_COUNT,
++		.hfi_id = HFI_PROP_BUFFER_HOST_MAX_COUNT,
++		.flags = CAP_FLAG_OUTPUT_PORT,
++		.set = iris_set_u32,
++	},
+ 	{
+ 		.cap_id = STAGE,
+ 		.min = STAGE_1,
+@@ -1305,6 +1383,64 @@ static const struct platform_inst_fw_cap inst_fw_cap_sm8550_enc[] = {
  		.flags = CAP_FLAG_OUTPUT_PORT | CAP_FLAG_MENU,
  		.set = iris_set_entropy_mode_gen2,
  	},
@@ -367,7 +409,7 @@ index 5a56536..9edd575 100644
  	HFI_RC_VBR_CFR		= 0x00000000,
  	HFI_RC_CBR_CFR		= 0x00000001,
 diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c
-index 26fe1b4..990a52a 100644
+index 2fd96bf..1ea32fd 100644
 --- a/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c
 +++ b/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c
 @@ -101,9 +101,7 @@ static int iris_hfi_gen2_get_driver_buffer_flags(struct iris_inst *inst, u32 hfi
@@ -443,7 +485,7 @@ index 26fe1b4..990a52a 100644
  	}
  
 diff --git a/drivers/media/platform/qcom/iris/iris_platform_common.h b/drivers/media/platform/qcom/iris/iris_platform_common.h
-index d71a6e3..827652e 100644
+index 3f8130b..59301de 100644
 --- a/drivers/media/platform/qcom/iris/iris_platform_common.h
 +++ b/drivers/media/platform/qcom/iris/iris_platform_common.h
 @@ -138,6 +138,12 @@ enum platform_inst_fw_cap_type {
@@ -460,16 +502,30 @@ index d71a6e3..827652e 100644
  	MIN_FRAME_QP_HEVC,
  	MAX_FRAME_QP_H264,
 diff --git a/drivers/media/platform/qcom/iris/iris_vidc.c b/drivers/media/platform/qcom/iris/iris_vidc.c
-index ba6dc37..588438f 100644
+index bc7b60c..e108893 100644
 --- a/drivers/media/platform/qcom/iris/iris_vidc.c
 +++ b/drivers/media/platform/qcom/iris/iris_vidc.c
-@@ -122,6 +122,9 @@ iris_m2m_queue_init(void *priv, struct vb2_queue *src_vq, struct vb2_queue *dst_
+@@ -115,8 +115,14 @@ static int
+ iris_m2m_queue_init(void *priv, struct vb2_queue *src_vq, struct vb2_queue *dst_vq)
+ {
+ 	struct iris_inst *inst = priv;
++	struct iris_core *core = inst->core;
++	const struct platform_inst_fw_cap *caps;
+ 	int ret;
+ 
++	/* inst->fw_caps is set up later, in iris_vdec/venc_inst_init(). */
++	caps = inst->domain == DECODER ? core->inst_fw_caps_dec :
++					 core->inst_fw_caps_enc;
++
+ 	src_vq->type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
+ 	src_vq->io_modes = VB2_MMAP | VB2_DMABUF;
+ 	src_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
+@@ -139,6 +145,8 @@ iris_m2m_queue_init(void *priv, struct vb2_queue *src_vq, struct vb2_queue *dst_
  	dst_vq->drv_priv = inst;
  	dst_vq->buf_struct_size = sizeof(struct iris_buffer);
  	dst_vq->min_reqbufs_allocation = MIN_BUFFERS;
-+	if (inst->domain == DECODER &&
-+	    inst->core->iris_firmware_data == &iris_hfi_gen2_data)
-+		dst_vq->max_num_buffers = DEFAULT_MAX_HOST_BUF_COUNT;
++	if (caps[OUTPUT_BUF_HOST_MAX_COUNT].cap_id)
++		dst_vq->max_num_buffers = caps[OUTPUT_BUF_HOST_MAX_COUNT].value;
  	dst_vq->dev = inst->core->dev;
  	dst_vq->lock = &inst->ctx_q_lock;
  

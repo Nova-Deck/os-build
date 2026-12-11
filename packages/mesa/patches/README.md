@@ -389,6 +389,27 @@ in the PKGBUILD's `prepare()`.
   the drirc win nothing, and 0019 is a developer tool. Revisit with new rows, or for a game that
   runs clearly faster under `TU_DEBUG=gmem` than by default.
 
+  **Tried again 2026-12-11 and dropped again**, at retroforge `69fee6b6`: their `0017`-`0019`, `0042`
+  (passes with SINGLE_PRIM_MODE timed in both modes) and `0050` (under `adapt`, learn the board's
+  memory bandwidth from timed sysmem passes, following the slow ones). Their `26f581b5` set the A650
+  row's bandwidth to 33,500 B/µs, the figure our probe measured on the Pocket Max on 2026-12-10, in
+  place of the Flip 2's 52,407. All five applied to 26.3.2 with two hunks moved by hand. Measured on the
+  Pocket Max (dev card, GPU pinned at 750 MHz; kit and output in `work/at-0050/`):
+  - Synthetic frame, total over the per-pass best (5,430 µs), all modes from the one driver: default
+    +11.3% (gbuffer now GMEM, but shadow still sysmem, 1,093 µs against 587), `TU_AUTOTUNE_CALIB=off`
+    (upstream's model) +2.0%, `TU_AUTOTUNE_CALIB=force` (probe row) +11.2%, `adapt` +0.6%, `adapt`
+    without `0050` +0.5%. `0050` learned a bandwidth scale of x1.063 on the corrected row: nothing to
+    correct on this board.
+  - Parking Garage Rally Circuit (native x86 Vulkan through FEX), 30 fps cap, start line, GPU busy:
+    default 18.57%, upstream model 18.64%, `adapt` 18.62%, forced GMEM 18.00%. No harm, and no mode
+    switches the pass that leaves ~3% against GMEM.
+
+  Not covered, and the reasons to look again: a native Vulkan game with real-time shadow maps (the
+  only place default mode lost); an A650 board whose bandwidth is far from the row (Flip 2, Thor), which
+  is what `0050` exists for; and D3D games, which only reach any autotune if a drirc replaces upstream's
+  `prefer_sysmem` for DXVK and vkd3d, as retroforge's `02-retroforge-turnip-autotune.conf` does (with
+  `adapt` for every program). Their D3D gain was measured on an A610 only.
+
 Patches apply `-p1` against the upstream mesa tree, in the order listed in
 [`../source.pin`](../source.pin)'s `patches:` line. If a declared patch is missing or fails to
 apply, `build-overlay.sh` / `makepkg` fails fast before the package is built.

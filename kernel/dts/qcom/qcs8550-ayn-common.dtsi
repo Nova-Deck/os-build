@@ -949,6 +949,11 @@
 	sound-name-prefix = "Display Port0";
 };
 
+&mdss_dp0_out {
+	/* Without link-frequencies the msm DP driver caps the link at HBR2. */
+	link-frequencies = /bits/ 64 <1620000000 2700000000 5400000000 8100000000>;
+};
+
 &mdss_dsi1 {
 	vdda-supply = <&vreg_l3e_1p2>;
 	status = "okay";

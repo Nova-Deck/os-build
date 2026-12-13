@@ -1,0 +1,75 @@
+From: spycat88 <spycat88@users.noreply.github.com>
+Subject: [PATCH] drm/msm/dsi/phy_7nm: leave the PLL off while the PHY is off
+
+The SM8750 dispcc marks the byte and pixel RCGs CLK_OPS_PARENT_ENABLE,
+and the bootloader hands them over muxed to the DSI PHY PLL. When
+dsi_phy_driver_probe() registers the PLL clocks, the clock core
+reparents those orphans and votes the PLL on around the reparent;
+clk_disable_unused() votes it on again around its check of the RCGs.
+Both run before dsi_7nm_phy_enable() has powered the PHY, so the PLL
+cannot lock ("DSI PLL(0) lock failed, status=0x00000000"). The core
+ignores the error, unprepares and disables a clock that never came up,
+and warns twice for each PLL output:
+
+  dsi0_phy_pll_out_dsiclk already disabled
+  WARNING: drivers/clk/clk.c:1258 at clk_core_disable+0x298/0x2e0
+  dsi0_phy_pll_out_dsiclk already unprepared
+  WARNING: drivers/clk/clk.c:1117 at clk_core_unprepare+0x2e8/0x328
+
+Neither caller updates the RCG, so the PLL has no work to do there.
+While the PHY is off (no bias reference from dsi_7nm_phy_enable()),
+report the prepare done without starting the PLL, and let unprepare
+return early when vco_prepare did not start it. A failed lock was
+already ignored on these paths, so nothing that worked changes; the
+failed lock also leaked its bias reference, which this avoids. Once the
+PHY is on, prepare starts and locks the PLL as before.
+
+Seen on the AYN Odin 3 Portal (SM8750, 7.3.8), four WARNINGs per boot.
+---
+ drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c | 23 +++++++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
+--- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
++++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
+@@ -494,8 +494,27 @@
+ static int dsi_pll_7nm_vco_prepare(struct clk_hw *hw)
+ {
+ 	struct dsi_pll_7nm *pll_7nm = to_pll_7nm(hw);
++	unsigned long flags;
++	bool phy_on;
+ 	int rc;
+ 
++	/*
++	 * The PLL can only lock once dsi_7nm_phy_enable() has powered the PHY
++	 * and taken its bias reference. Before that the only callers are the
++	 * clock core's own CLK_OPS_PARENT_ENABLE votes for the dispcc byte and
++	 * pixel RCGs: the orphan reparent when this provider registers and
++	 * clk_disable_unused(). Neither updates the RCG, and the core ignores
++	 * the error, then unprepares a clock that never prepared and warns.
++	 * Leave the PLL off for them; vco_unprepare then has nothing to undo.
++	 */
++	spin_lock_irqsave(&pll_7nm->pll_enable_lock, flags);
++	phy_on = pll_7nm->pll_enable_cnt > 0;
++	spin_unlock_irqrestore(&pll_7nm->pll_enable_lock, flags);
++	if (!phy_on) {
++		DBG("DSI PLL%d: PHY off, not starting the PLL", pll_7nm->phy->id);
++		return 0;
++	}
++
+ 	dsi_pll_enable_pll_bias(pll_7nm);
+ 	if (pll_7nm->slave)
+ 		dsi_pll_enable_pll_bias(pll_7nm->slave);
+@@ -549,6 +568,10 @@
+ {
+ 	struct dsi_pll_7nm *pll_7nm = to_pll_7nm(hw);
+ 
++	/* Not started by vco_prepare (the PHY was off): nothing to undo. */
++	if (!pll_7nm->phy->pll_on)
++		return;
++
+ 	/*
+ 	 * To avoid any stray glitches while abruptly powering down the PLL
+ 	 * make sure to gate the clock using the clock enable bit before
+-- 
+2.43.0

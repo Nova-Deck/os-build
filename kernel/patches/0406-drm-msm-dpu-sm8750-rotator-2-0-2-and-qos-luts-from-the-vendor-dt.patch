@@ -1,0 +1,197 @@
+From: sunshineinabox <aqemail@gmail.com>
+Date: Sat, 12 Dec 2026 08:00:00 +0000
+Subject: [PATCH] drm/msm/dpu: SM8750 rotator 2.0.2 and QoS LUTs from the vendor DT
+
+SM8750 borrowed SM8550's inline rotator config and mainline's QoS
+values. Qualcomm's sun catalog and display DT say otherwise:
+
+- The inline rotator is 2.0.2. It differs from 2.0.1 only in lossy UBWC
+  formats, which DRM has no modifier for, so SM8750 gets its own config
+  with the same height cap and format list.
+- Danger LUTs 0xffff, safe LUTs 0xff00 on portrait outputs and 0xfff0 on
+  landscape ones, creq 0x0011223344556666, and 0x0011223366666666 when
+  the scaler is on, which inline rotation keeps it. Rotated planes use
+  the macrotile values, as the vendor's inline values are the same.
+- 40 prefill lines instead of 35.
+
+The vendor driver also checks a fill level before taking the landscape
+safe LUT; that check only fails for lines under 1.24 us.
+---
+ .../msm/disp/dpu1/catalog/dpu_12_0_sm8750.h   | 27 ++++++++++---------
+ .../gpu/drm/msm/disp/dpu1/dpu_hw_catalog.c    | 15 +++++++++++
+ .../gpu/drm/msm/disp/dpu1/dpu_hw_catalog.h    |  3 +++
+ drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c     | 20 +++++++++-----
+ 4 files changed, 47 insertions(+), 18 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/catalog/dpu_12_0_sm8750.h b/drivers/gpu/drm/msm/disp/dpu1/catalog/dpu_12_0_sm8750.h
+index 065ec5c..53d3a8a 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/catalog/dpu_12_0_sm8750.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/catalog/dpu_12_0_sm8750.h
+@@ -60,28 +60,28 @@ static const struct dpu_sspp_cfg sm8750_sspp[] = {
+ 		.name = "sspp_0", .id = SSPP_VIG0,
+ 		.base = 0x4000, .len = 0x344,
+ 		.features = VIG_SM8550_MASK_SDMA,
+-		.sblk = &dpu_vig_sblk_qseed3_3_4_rot_v2,
++		.sblk = &dpu_vig_sblk_qseed3_3_4_rot_v202,
+ 		.xin_id = 0,
+ 		.type = SSPP_TYPE_VIG,
+ 	}, {
+ 		.name = "sspp_1", .id = SSPP_VIG1,
+ 		.base = 0x6000, .len = 0x344,
+ 		.features = VIG_SM8550_MASK_SDMA,
+-		.sblk = &dpu_vig_sblk_qseed3_3_4_rot_v2,
++		.sblk = &dpu_vig_sblk_qseed3_3_4_rot_v202,
+ 		.xin_id = 4,
+ 		.type = SSPP_TYPE_VIG,
+ 	}, {
+ 		.name = "sspp_2", .id = SSPP_VIG2,
+ 		.base = 0x8000, .len = 0x344,
+ 		.features = VIG_SM8550_MASK_SDMA,
+-		.sblk = &dpu_vig_sblk_qseed3_3_4_rot_v2,
++		.sblk = &dpu_vig_sblk_qseed3_3_4_rot_v202,
+ 		.xin_id = 8,
+ 		.type = SSPP_TYPE_VIG,
+ 	}, {
+ 		.name = "sspp_3", .id = SSPP_VIG3,
+ 		.base = 0xa000, .len = 0x344,
+ 		.features = VIG_SM8550_MASK_SDMA,
+-		.sblk = &dpu_vig_sblk_qseed3_3_4_rot_v2,
++		.sblk = &dpu_vig_sblk_qseed3_3_4_rot_v202,
+ 		.xin_id = 12,
+ 		.type = SSPP_TYPE_VIG,
+ 	}, {
+@@ -432,20 +432,23 @@ static const struct dpu_perf_cfg sm8750_perf_data = {
+ 	.min_core_ib = 2500000,
+ 	.min_llcc_ib = 0,
+ 	.min_dram_ib = 800000,
+-	.min_prefill_lines = 35,
+-	.danger_lut_tbl = {0x3ffff, 0x3ffff, 0x0},
+-	.safe_lut_tbl = {0xfe00, 0xfe00, 0xffff},
++	.min_prefill_lines = 40,
++	.danger_lut_tbl = {0xffff, 0xffff, 0x0},
++	.safe_lut_tbl = {0xff00, 0xff00, 0xffff},
++	.safe_lut_tbl_landscape = {0xfff0, 0xfff0, 0xffff},
+ 	.qos_lut_tbl = {
+-		{.nentry = ARRAY_SIZE(sc7180_qos_linear),
+-		.entries = sc7180_qos_linear
++		{.nentry = ARRAY_SIZE(kaanapali_qos_linear),
++		.entries = kaanapali_qos_linear
+ 		},
+-		{.nentry = ARRAY_SIZE(sc7180_qos_macrotile),
+-		.entries = sc7180_qos_macrotile
++		{.nentry = ARRAY_SIZE(kaanapali_qos_macrotile),
++		.entries = kaanapali_qos_macrotile
+ 		},
+ 		{.nentry = ARRAY_SIZE(sc7180_qos_nrt),
+ 		.entries = sc7180_qos_nrt
+ 		},
+-		/* TODO: macrotile-qseed is different from macrotile */
++		{.nentry = ARRAY_SIZE(sm8750_qos_macrotile_qseed),
++		.entries = sm8750_qos_macrotile_qseed
++		},
+ 	},
+ 	.cdp_cfg = {
+ 		{.rd_enable = 1, .wr_enable = 1},
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_catalog.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_catalog.c
+index 0cfd295..af441ce 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_catalog.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_catalog.c
+@@ -350,6 +350,13 @@ static const struct dpu_rotation_cfg dpu_rot_sm8550_cfg_v201 = {
+ 	.rot_format_list = rotation_v201_formats,
+ };
+ 
++/* 2.0.2 adds lossy UBWC formats, which DRM has no modifier for */
++static const struct dpu_rotation_cfg dpu_rot_sm8750_cfg_v202 = {
++	.rot_maxheight = 1088,
++	.rot_num_formats = ARRAY_SIZE(rotation_v201_formats),
++	.rot_format_list = rotation_v201_formats,
++};
++
+ static const struct dpu_sspp_sub_blks dpu_vig_sblk_qseed2 =
+ 				_VIG_SBLK_QSEED2();
+ 
+@@ -412,6 +419,10 @@ static const struct dpu_sspp_sub_blks dpu_vig_sblk_qseed3_3_4_rot_v2 =
+ 			_VIG_SBLK_ROT(SSPP_SCALER_VER(3, 4),
+ 				      &dpu_rot_sm8550_cfg_v201, 0x700);
+ 
++static const struct dpu_sspp_sub_blks dpu_vig_sblk_qseed3_3_4_rot_v202 =
++			_VIG_SBLK_ROT(SSPP_SCALER_VER(3, 4),
++				      &dpu_rot_sm8750_cfg_v202, 0x700);
++
+ static const struct dpu_sspp_sub_blks dpu_vig_sblk_qseed3_3_5 =
+ 				_VIG_SBLK_REC0_REC1(SSPP_SCALER_VER(3, 5));
+ 
+@@ -832,6 +843,10 @@ static const struct dpu_qos_lut_entry kaanapali_qos_macrotile[] = {
+ 	{.fl = 0, .lut = 0x0011223344556666},
+ };
+ 
++static const struct dpu_qos_lut_entry sm8750_qos_macrotile_qseed[] = {
++	{.fl = 0, .lut = 0x0011223366666666},
++};
++
+ static const struct dpu_qos_lut_entry sc8180x_qos_macrotile[] = {
+ 	{.fl = 10, .lut = 0x0000000344556677},
+ };
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_catalog.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_catalog.h
+index e66050d..f35dbf3 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_catalog.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_catalog.h
+@@ -702,6 +702,8 @@ struct dpu_mdss_version {
+  * @clk_inefficiency_factor DPU src clock inefficiency factor
+  * @bw_inefficiency_factor DPU axi bus bw inefficiency factor
+  * @safe_lut_tbl: LUT tables for safe signals
++ * @safe_lut_tbl_landscape: safe LUTs for landscape outputs, zero to use
++ *                      @safe_lut_tbl
+  * @danger_lut_tbl: LUT tables for danger signals
+  * @qos_lut_tbl: LUT tables for QoS signals
+  * @cdp_cfg            cdp use case configurations
+@@ -724,6 +726,7 @@ struct dpu_perf_cfg {
+ 	u32 clk_inefficiency_factor;
+ 	u32 bw_inefficiency_factor;
+ 	u32 safe_lut_tbl[DPU_QOS_LUT_USAGE_MAX];
++	u32 safe_lut_tbl_landscape[DPU_QOS_LUT_USAGE_MAX];
+ 	u32 danger_lut_tbl[DPU_QOS_LUT_USAGE_MAX];
+ 	struct dpu_qos_lut_tbl qos_lut_tbl[DPU_QOS_LUT_USAGE_MAX];
+ 	struct dpu_perf_cdp_cfg cdp_cfg[DPU_PERF_CDP_USAGE_MAX];
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c
+index 7e0dedb..fcc343d 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c
+@@ -269,9 +269,11 @@ static void _dpu_plane_set_qos_lut(struct drm_plane *plane,
+ 		const struct msm_format *fmt, struct dpu_sw_pipe_cfg *pipe_cfg)
+ {
+ 	struct dpu_plane *pdpu = to_dpu_plane(plane);
++	const struct dpu_perf_cfg *perf = pdpu->catalog->perf;
++	struct drm_crtc *crtc = plane->state->crtc;
+ 	struct dpu_hw_qos_cfg cfg;
+ 	u32 total_fl, lut_usage, creq_usage;
+-	bool scaling;
++	bool scaling, landscape;
+ 
+ 	if (!pdpu->is_rt_pipe) {
+ 		lut_usage = DPU_QOS_LUT_USAGE_NRT;
+@@ -288,13 +290,19 @@ static void _dpu_plane_set_qos_lut(struct drm_plane *plane,
+ 	creq_usage = lut_usage;
+ 	scaling = drm_rect_width(&pipe_cfg->src_rect) != drm_rect_width(&pipe_cfg->dst_rect) ||
+ 		  drm_rect_height(&pipe_cfg->src_rect) != drm_rect_height(&pipe_cfg->dst_rect);
+-	if (lut_usage == DPU_QOS_LUT_USAGE_MACROTILE && scaling &&
+-	    pdpu->catalog->perf->qos_lut_tbl[DPU_QOS_LUT_USAGE_MACROTILE_QSEED].nentry)
++	/* inline rotation keeps the scaler on, as scaling does */
++	if (lut_usage == DPU_QOS_LUT_USAGE_MACROTILE &&
++	    (scaling || pipe_cfg->rotation & DRM_MODE_ROTATE_90) &&
++	    perf->qos_lut_tbl[DPU_QOS_LUT_USAGE_MACROTILE_QSEED].nentry)
+ 		creq_usage = DPU_QOS_LUT_USAGE_MACROTILE_QSEED;
+ 
+-	cfg.creq_lut = _dpu_hw_get_qos_lut(&pdpu->catalog->perf->qos_lut_tbl[creq_usage], total_fl);
+-	cfg.danger_lut = pdpu->catalog->perf->danger_lut_tbl[lut_usage];
+-	cfg.safe_lut = pdpu->catalog->perf->safe_lut_tbl[lut_usage];
++	cfg.creq_lut = _dpu_hw_get_qos_lut(&perf->qos_lut_tbl[creq_usage], total_fl);
++	cfg.danger_lut = perf->danger_lut_tbl[lut_usage];
++	cfg.safe_lut = perf->safe_lut_tbl[lut_usage];
++
++	landscape = crtc && crtc->mode.hdisplay > crtc->mode.vdisplay;
++	if (landscape && perf->safe_lut_tbl_landscape[lut_usage])
++		cfg.safe_lut = perf->safe_lut_tbl_landscape[lut_usage];
+ 
+ 	if (pipe->sspp->idx != SSPP_CURSOR0 &&
+ 	    pipe->sspp->idx != SSPP_CURSOR1 &&

@@ -102,7 +102,8 @@ pin_field() { sed -n "s/^$2:[[:space:]]*//p" "$1" | head -1; }
 for pin in "${PINS[@]}"; do
   [ -f "$pin" ] || die "no prebuilt pin: ${pin#"$ROOT"/}"
   for dep in $(pin_field "$pin" deps); do   # word-split: deps is space-separated
-    printf '%s\n' "${PKGS[@]}" | grep -qx "$dep" \
+    # Here-string, not a pipe: under pipefail an early grep -q exit SIGPIPEs printf (see image/lib-gpt.sh).
+    grep -qx "$dep" <<<"$(printf '%s\n' "${PKGS[@]}")" \
       || die "${pin#"$ROOT"/} declares dep '$dep', which ${PKGSLIST#"$ROOT"/} does not carry"
   done
 done

@@ -529,6 +529,7 @@ test: verify-lock ## Run the offline bootctl/post-install/boot-disk/pairingd/pow
 	bash $(TESTS_DIR)/test-storage.sh
 	bash $(TESTS_DIR)/test-install.sh
 	bash $(TESTS_DIR)/test-ui.sh
+	bash $(TESTS_DIR)/test-pipefail-guards.sh
 	bash $(TESTS_DIR)/test-mkroot.sh
 	bash $(TESTS_DIR)/test-lib-pins.sh
 	bash $(TESTS_DIR)/test-verify-lock.sh

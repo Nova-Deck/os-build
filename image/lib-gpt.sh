@@ -66,7 +66,10 @@ gpt_live_indices() {  # <disk> -> live partition indices, one per line
   local disk="$1" dump
   dump="$(sfdisk --dump "$disk" 2>/dev/null)" \
     || die "cannot read the partition table of $disk (sfdisk --dump failed) -- refusing to treat an unreadable disk as an empty one"
-  printf '%s\n' "$dump" | grep -q '^label:' \
+  # A here-string, NOT `printf | grep -q`: bash line-buffers printf, grep -q exits on line 1, the
+  # next write takes SIGPIPE, and pipefail turns a readable table into this refusal. That fired
+  # mid-carve on a Thor Lite on 2026-12-13, after five of the eight partitions existed.
+  grep -q '^label:' <<<"$dump" \
     || die "$disk has no readable partition-table label -- refusing to treat an unreadable disk as an empty one"
 
   # sfdisk prints `device: <path>` and then rows named `<path><N>` (`/dev/sda11`) or `<path>p<N>`
@@ -153,6 +156,7 @@ gpt_drop_dead_entries() {  # <disk> -> rewrites the table without its unused ent
 gpt_has_dead_entries() {  # <disk> -> 0 if any unused entry still carries LBAs
   local disk="$1" dump
   dump="$(sfdisk --dump "$disk" 2>/dev/null)" || return 1
-  printf '%s\n' "$dump" \
-    | grep -qi ": *start=.*type=$NOVADECK_DEAD_TYPE_GUID"
+  # Here-string for the same reason as gpt_live_indices: piped, an early grep -q exit fails the
+  # pipeline under the caller's pipefail and this answers "no residue" on a disk that has some.
+  grep -qi ": *start=.*type=$NOVADECK_DEAD_TYPE_GUID" <<<"$dump"
 }

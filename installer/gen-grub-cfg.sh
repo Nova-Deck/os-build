@@ -161,7 +161,9 @@ done
 for dts in "$DTS"/*.dts; do
   [ -e "$dts" ] || continue
   base="$(basename "$dts" .dts)"
-  printf '%s\n' "${pdtbs[@]}" | grep -qx "$base" && continue
+  # Here-string, not a pipe: under pipefail an early grep -q exit SIGPIPEs printf and a primary
+  # DTB would fall through as a `-top-dpad` child (see image/lib-gpt.sh).
+  grep -qx "$base" <<<"$(printf '%s\n' "${pdtbs[@]}")" && continue
   parent="${base%-top-dpad}"
   parent_idx=""
   for i in "${!pdtbs[@]}"; do

@@ -178,7 +178,8 @@ examine() {
   # will. What we refuse on is a header or table gdisk could not read and substituted for.
   local vfy bad_line
   vfy="$(sgdisk -v "$disk" 2>&1 || true)"
-  printf '%s\n' "$vfy" | grep -qi "No problems found" \
+  # Here-string, not a pipe: under pipefail an early grep -q exit SIGPIPEs printf (see lib-gpt.sh).
+  grep -qi "No problems found" <<<"$vfy" \
     || { say "  $disk: sgdisk reports GPT problems -- refusing"; return 1; }
   bad_line="$(printf '%s\n' "$vfy" \
     | grep -Eim1 "One or more CRCs|invalid main GPT|invalid backup GPT|header: ERROR|partition table: ERROR|Creating new GPT entries|corrupt GPT" || true)"

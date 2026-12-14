@@ -29,7 +29,8 @@ are invoked directly there rather than through `make test-disk` — a failure na
 - **Storage and layout** — `test-partition-table.sh`, `test-select-target.sh`, `test-carve.sh`,
   `test-mkimage.sh`, `test-mkroot.sh`, with `lib-gptfixture.sh` rebuilding the real captured
   boards from `docs/internal-storage.md` as sparse GPTs for the two disk suites to share.
-- **The installer medium** — `test-install.sh`, `test-ui.sh`.
+- **The installer medium** — `test-install.sh`, `test-ui.sh`,
+  `test-pipefail-guards.sh` (no yes/no guard fails under `pipefail` when `grep -q` exits early).
 - **Device behaviour** — `test-pairingd.sh`, `test-perf.sh`,
   `test-fan-curve.sh`, `test-power-gpu.sh`, `test-steamos-manager.sh`, `test-decky.sh`, `test-vpower.sh`,
   `test-suspend.sh`, `test-gamescope-display.sh`, `test-session.sh`, `test-android-guestos.sh`, `test-android-shared.sh`,

@@ -60,20 +60,24 @@
 # (audioreach S24_LE, the SoundWire IRQ across runtime PM, the aw88166 RE backup) are the legs.
 # Read the 7.3.8 section below. HW-PASSED on Odin 3 and Pocket S2 (dev card, 2026-12-06); the Pocket
 # Max booted clean, its sound result is owed.
-version:    7.3.8
-url:        https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.8.tar.xz
-sha256:     92e118f37ec9971bb20f91144cc5907fac4af7899f60109681ce2462e0e22eec
-git_tag:    v7.3.8
-git_commit: 5c986616994475d0e5f56f22dfddd2fadcd2c07b
+# RE-PINNED 2026-12-15 (7.3.9, 511 commits, issue #174). The quietest bump of the series: upstream's
+# 503 files miss every one of the 326 ours touch, so no patch moved and nothing of ours landed. dwc3
+# host + tcpm error paths, an sm8250 pinctrl relaxation and Bluetooth core are the legs. Read the
+# 7.3.9 section below. HW GATE OWED.
+version:    7.3.9
+url:        https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.9.tar.xz
+sha256:     0b4e36affa68dcfe85fee4575e1760060fbf5d47b1794d63f9509c1a5dcc34ae
+git_tag:    v7.3.9
+git_commit: d88db0afbbce4f1e9d73fcd16ec4ed872b6a5bc5
 
 # The sha256 above is the one kernel.org publishes in the SIGNED sha256sums.asc for v7.x, not a
-# hash of whatever the CDN happened to serve — re-checked 2026-12-06. The .asc itself verifies as
+# hash of whatever the CDN happened to serve — re-checked 2026-12-15. The .asc itself verifies as
 # a GOOD signature from "Kernel.org checksum autosigner <autosigner@kernel.org>", fingerprint
 # B886 8C80 BA62 A1FF FAF5 FDA9 632D 3A06 589D A6B1. That key carries no trust path here, so the
-# load-bearing check is CONTINUITY: the SAME signed file still lists 7.3.7 as
-# c4cbb90c12f90d59e49320b9ab0b5e7b7de0c15dd56ede5bc0c81ba16b30e59d, 7.3.6 as
-# 8183d475a76a0faffa92d6cd500af421f589dfd0300a0f1060bb875e11d45723 and 7.3.5 as
-# 8f293f83d54f0b7b9be56863ebc5e4ea79d73e530b4ae55c572be97ef39f0990, byte-for-byte the hashes this
+# load-bearing check is CONTINUITY: the SAME signed file still lists 7.3.8 as
+# 92e118f37ec9971bb20f91144cc5907fac4af7899f60109681ce2462e0e22eec, 7.3.7 as
+# c4cbb90c12f90d59e49320b9ab0b5e7b7de0c15dd56ede5bc0c81ba16b30e59d and 7.3.6 as
+# 8183d475a76a0faffa92d6cd500af421f589dfd0300a0f1060bb875e11d45723, byte-for-byte the hashes this
 # pin carried and shipped before — so the file describing the version above is the same file that
 # described the releases we already trusted. Roll this list forward on each bump rather than
 # growing it; three back is enough to be a chain. (Note: keys.openpgp.org serves this key STRIPPED
@@ -91,6 +95,48 @@ git_commit: 5c986616994475d0e5f56f22dfddd2fadcd2c07b
 # Treat 'in-series point release' as a prediction about EFFORT, never about RISK.
 # Re-run every gate, every time — and note that neither of those two findings came from an
 # offline gate. Both came from hardware.
+#
+# ============ 7.3.9 — PINNED 2026-12-15, HW GATE OWED (issue #174) ============
+#
+# 7.3.8 -> 7.3.9: 511 commits, 503 files (the CDN's incremental patch). Zero drm/msm, qcom dts, qcom
+# clk/interconnect/remoteproc/soc, iris, geni, ath11k/ath12k, mac80211, soundwire or ASoC qcom.
+#
+# INTERSECTION: EMPTY. Upstream's 503 files and the 326 our patches touch have no file in common, so
+# nothing of ours landed and no patch can have moved. The 261 apply in lexical order to a pristine
+# 7.3.9 at --fuzz=0: zero fuzz, zero rejects; check-order.py clean.
+#
+# READ, in drivers we run but carry no patch against (the intersection cannot see these):
+#   - pinctrl-sm8250.c: egpio becomes MSM_GPIO_PIN_FUNCTION (0c77a239ed4f), so a pin muxed to egpio
+#     can also be requested as a GPIO. A relaxation; no novadeck DTS names the egpio function.
+#   - dwc3 host.c: props[] gains the slot for the NULL terminator (overflow when usb3_lpm_capable,
+#     usb2_lpm_disable and the <=3.00a PED quirk are all set), and a failed host init clears
+#     dwc->xhci so dwc3_host_exit() no longer dereferences a freed device. dwc3 core.c now inits
+#     connect_mutex at probe instead of gadget init. Every board's USB goes through dwc3.
+#   - tcpm.c: VDM discovery cancel becomes an armed flag under port->lock instead of
+#     kthread_cancel_work_sync() (b1c46affc996), a deadlock when a reset arrives from the TCPC's IRQ
+#     thread while the work runs. typec class/mux: two uninitialised locals zeroed.
+#   - videobuf2-core.c: buffer cancel factored out and also run from vb2_core_remove_bufs(). iris
+#     sits on vb2.
+#   - Bluetooth: PA sync/BIG/RFCOMM lifetime fixes; hci_sync now WRITES a configured page timeout to
+#     the controller (we ship no BlueZ PageTimeout, so the controller default stays); SMP checks the
+#     peer's key size against le_min_key_size (its default is SMP_MIN_ENC_KEY_SIZE, so no change).
+#   - also: sched_ext task-state races on disable/exit, btrfs (anon_dev leak/double free, zoned),
+#     usb-storage (a bulk-timeout helper, max_sectors floor), mm, cgroup, workqueue, tracing.
+#   geni, iris, q6v5_pas and qcom-pmic typec themselves are untouched.
+# CONFIG: all 802 symbols named in the fragments exist in the patched tree. BUILD: green in the
+# container, Image + 24 dtbs + modules (7.3.9); trims confirmed (42 + 268 + 74); no unshipped-qcom
+# note. 42 compiler warnings, all in code our patches carry: chipone_tddi 39, rmi4, spmi haptics,
+# and NEW SINCE 7.3.8 BUT NOT 7.3.9's: dpu_hw_catalog.c's dpu_vig_sblk_qseed3_3_4_rot_v2 is unused,
+# because 0406 (186854c) moved every SM8750 VIG onto rot_v202 and left 0342's struct behind. All
+# 799 directives (402 values + 397 `is not set`) asserted against the final .config: zero
+# mismatches. make test green (71 suites, 646 passed).
+#
+# WHAT ONLY HARDWARE CAN SETTLE:
+#   - USB on every board: boot with the gamepad/hub enumerated, a USB stick, a USB-C dock or charger
+#     (dwc3 host init, tcpm VDM discovery).
+#   - SM8250: any peripheral on a GPIO the egpio change could reach still probes (rumble, panel, touch).
+#   - Bluetooth pad pairing and reconnect after a reboot.
+#   - iris decode through ffmpeg v4l2m2m (vb2 cancel path), including a stop mid-stream.
 #
 # ============ 7.3.8 — PINNED 2026-12-06, HW-PASSED ODIN 3 + POCKET S2 (issue #169) ============
 #

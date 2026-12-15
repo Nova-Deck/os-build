@@ -38,9 +38,9 @@
 # stay pinned to the same tool name. Re-verify the version parse in assemble-rootfs.sh's GE block
 # still matches (it fails loudly if upstream changes the `version` file format).
 name: proton-ge
-version: GE-Proton11-17
-url: https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-17/GE-Proton11-17-aarch64.tar.gz
-sha256: 7e1db4ebbea58f0240652703c58ec32d9c6dc57f9650a2670906295f3d917bcc
+version: GE-Proton11-19
+url: https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-19/GE-Proton11-19-aarch64.tar.gz
+sha256: edc336d5538bec08a13a60a308ddf6b4062c0a39e5b5c01da627f44c08bf5a71
 kind: tar
 strip: 1
 dest: /usr/share/steam/compatibilitytools.d/proton-ge-arm64

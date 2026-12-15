@@ -138,6 +138,23 @@ git_commit: d88db0afbbce4f1e9d73fcd16ec4ed872b6a5bc5
 #   - Bluetooth pad pairing and reconnect after a reboot.
 #   - iris decode through ffmpeg v4l2m2m (vb2 cancel path), including a stop mid-stream.
 #
+# HW, DEV CARD 2026-12-15 (21a1a91: 7.3.9 + 0291 + GE-Proton11-19):
+#   - ODIN 3 (SM8750): 0-7 online, taint 0, 0 WARNING/BUG, no failed units; err lines are the known
+#     set (1001021 APM timeout, dwc3 HS-PHY not in L2, BT `Frame reassembly failed (-84)` during the
+#     firmware download, pmic-glink links, UFS MCQ) plus `soundwire dout-ports (0) mismatch with
+#     controller (1)`, not in earlier notes and not compared against 7.3.8. GPU up with 0291: GMU fw
+#     loaded, devfreq scaling, gamescope rendering, GPU + GMU runtime-suspend and resume.
+#     USB HOST PASSED: a DualSense flips the role switch to host, xHCI comes up, the pad enumerates
+#     (hid-playstation, all four input nodes); unplug tears both buses down cleanly and the role goes
+#     back to device. BT PASSED: an Xbox Wireless Controller (LE, 045E:0B20) pairs, bonds, connects
+#     (hid-microsoft) and disconnects cleanly via bluetoothctl. Steam's own page did not list it:
+#     its StartDiscovery hit org.bluez.Error.NotReady while the QCA firmware loaded after power-on and
+#     it never retried, the same Steam fault seen on the FIT, not 7.3.9's. MDSS: one power-key blank
+#     power-collapsed it (runtime suspended for the full 22 s) and it came back On with no DPU/DSI/
+#     SMMU line, taint 0.
+#   Owed on the Odin 3: BT reconnect after a reboot, a GE-Proton11-19 game under sustained GPU load
+#   (0291), speakers (the dout-ports line), more blank cycles + a Steam restart. Other boards not run.
+#
 # ============ 7.3.8 — PINNED 2026-12-06, HW-PASSED ODIN 3 + POCKET S2 (issue #169) ============
 #
 # 7.3.7 -> 7.3.8: 742 commits, 730 files (the CDN's incremental patch this time; it agrees with a diff

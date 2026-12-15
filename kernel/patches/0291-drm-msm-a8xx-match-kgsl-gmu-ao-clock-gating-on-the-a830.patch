@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sunshineinabox <aqemail@gmail.com>
+Date: Mon, 14 Dec 2026 23:12:45 -0800
+Subject: [PATCH] drm/msm/a8xx: match kgsl's gmu ao clock gating on the a830
+
+KGSL turns on GMU AO clock gating on the A830 with mode 0x00020000,
+delay 0x00010111 and hysteresis 0x00005555. The A830 has no
+gmu_cgc_mode here, so the mode was written as 0, and every A8xx got
+the delay and hysteresis KGSL uses on gen8_2_0 (0x110111, 0x55555).
+Use KGSL's values on the A830.
+---
+ drivers/gpu/drm/msm/adreno/a6xx_catalog.c |  1 +
+ drivers/gpu/drm/msm/adreno/a8xx_gpu.c     | 11 +++++++++--
+ 2 files changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/adreno/a6xx_catalog.c b/drivers/gpu/drm/msm/adreno/a6xx_catalog.c
+index 6f1e9f1..ce42c2c 100644
+--- a/drivers/gpu/drm/msm/adreno/a6xx_catalog.c
++++ b/drivers/gpu/drm/msm/adreno/a6xx_catalog.c
+@@ -2736,6 +2736,7 @@ static const struct adreno_info a8xx_gpus[] = {
+ 			.gbif_cx = a840_gbif,
+ 			.max_slices = 3,
+ 			.gmu_chipid = 0x8000100,
++			.gmu_cgc_mode = 0x00020000,
+ 			.bcms = (const struct a6xx_bcm[]) {
+ 				{ .name = "SH0", .buswidth = 16 },
+ 				{ .name = "MC0", .buswidth = 4 },
+diff --git a/drivers/gpu/drm/msm/adreno/a8xx_gpu.c b/drivers/gpu/drm/msm/adreno/a8xx_gpu.c
+index 33837b0..6c3908a 100644
+--- a/drivers/gpu/drm/msm/adreno/a8xx_gpu.c
++++ b/drivers/gpu/drm/msm/adreno/a8xx_gpu.c
+@@ -201,17 +201,24 @@ static void a8xx_set_hwcg(struct msm_gpu *gpu, bool state)
+ 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
+ 	struct a6xx_gpu *a6xx_gpu = to_a6xx_gpu(adreno_gpu);
+ 	struct a6xx_gmu *gmu = &a6xx_gpu->gmu;
++	u32 delay = 0x110111, hyst = 0x55555;
+ 	u32 val;
+ 
++	/* KGSL's AO clock gating values for the A830 */
++	if (adreno_is_a830(adreno_gpu)) {
++		delay = 0x10111;
++		hyst = 0x5555;
++	}
++
+ 	if ((adreno_is_x285(adreno_gpu) || adreno_is_a830(adreno_gpu)) && state)
+ 		gpu_write(gpu, REG_A8XX_RBBM_CGC_0_PC, 0x00000702);
+ 
+ 	gmu_write(gmu, REG_A6XX_GPU_GMU_AO_GMU_CGC_MODE_CNTL,
+ 			state ? adreno_gpu->info->a6xx->gmu_cgc_mode : 0);
+ 	gmu_write(gmu, REG_A6XX_GPU_GMU_AO_GMU_CGC_DELAY_CNTL,
+-			state ? 0x110111 : 0);
++			state ? delay : 0);
+ 	gmu_write(gmu, REG_A6XX_GPU_GMU_AO_GMU_CGC_HYST_CNTL,
+-			state ? 0x55555 : 0);
++			state ? hyst : 0);
+ 
+ 	gpu_write(gpu, REG_A8XX_RBBM_CLOCK_CNTL_GLOBAL, 1);
+ 	gpu_write(gpu, REG_A8XX_RBBM_CGC_GLOBAL_LOAD_CMD, !!state);

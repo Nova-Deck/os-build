@@ -1,0 +1,7 @@
+# novadeck: catch crashes through systemd-coredumpd (new in systemd 262) on every device. A fresh
+# install gets it from systemd's own 90-systemd.preset, but presets only run on first boot, so a
+# device that takes OTAs would stay on the older core_pattern pipe. The build-time
+# sysinit.target.wants symlink that ships alongside is what turns it on there (cf.
+# 60-novadeck-timesyncd.preset). The size limits are in coredump.conf.d/10-novadeck-coredump-limit.conf
+# and apply to both. The service brings in systemd-coredump-register.service itself (Upholds=).
+enable systemd-coredumpd.service

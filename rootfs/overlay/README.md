@@ -119,6 +119,10 @@ this image `/etc/passwd` and `/var` are *build products* rather than device stat
   `discard` mount option) is never trimmed, and the card or UFS slows down as Steam installs and
   removes games. The btrfs root slots discard on their own. It runs from the same root slot on an
   SD card and on an internal install.
+- `usr/lib/systemd/system-preset/60-novadeck-coredumpd.preset` + `etc/systemd/system/sysinit.target.wants/systemd-coredumpd.service`
+  — crash handling through systemd 262's `systemd-coredumpd`. systemd's own preset covers a fresh
+  install; the symlink covers a device that updates. Dump sizes stay bounded by
+  `etc/systemd/coredump.conf.d/10-novadeck-coredump-limit.conf`.
 - `usr/lib/systemd/zram-generator.conf` — the image's only swap device, `ram/2` compressed in RAM.
   **Coupled to the kernel:** it needs `CONFIG_ZRAM` + the zstd backend, which `kernel/build.sh`
   asserts, because without them there is no `zram0`, no swap, and no error.

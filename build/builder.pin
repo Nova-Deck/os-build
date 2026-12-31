@@ -22,4 +22,4 @@
 #
 # Replaces build/base-devel.digest (registry.gitlab.steamos.cloud/holo/holo-core-aarch64-preview/
 # base-devel), which pinned a preview image that was never tied to the snapshot pin at all.
-3bdef00279ad3ba35765972795c1ae2d42a4dce6aa5e11f99578563ebdfbbc26
+d49011a5c8fda94e9df028d497101f4f74d7375dbc9dfd486cea48a36cdf8751

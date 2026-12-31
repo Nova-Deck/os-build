@@ -41,9 +41,9 @@
 # stay pinned to the same tool name. Re-verify the toolmanifest rewrite in assemble-rootfs.sh
 # still matches (it fails loudly if upstream changes the commandline format).
 name: proton-cachyos
-version: 11.0-20261203-slr
-url: https://github.com/CachyOS/proton-cachyos/releases/download/cachyos-11.0-20261203-slr/proton-cachyos-11.0-20261203-slr-arm64.tar.xz
-sha256: 91e65e1d1f467b689cf23bb3167628a136eabdc7c785080f003f64a8f03b2819
+version: 11.0-20261204-slr
+url: https://github.com/CachyOS/proton-cachyos/releases/download/cachyos-11.0-20261204-slr/proton-cachyos-11.0-20261204-slr-arm64.tar.xz
+sha256: 71d33d0144bf6baf30fc8f99fcced94d65f475b5d80be5e88ded54d8ba579d8d
 kind: tar
 strip: 1
 dest: /usr/share/steam/compatibilitytools.d/proton-cachyos-11.0-arm64

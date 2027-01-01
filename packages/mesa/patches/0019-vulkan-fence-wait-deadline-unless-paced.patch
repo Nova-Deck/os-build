@@ -36,15 +36,15 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
 index 0863199e5f4..a5d13be9ebc 100644
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
-@@ -2913,6 +2913,8 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
+@@ -2927,6 +2927,8 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
  
     device->instance = physical_device->instance;
     device->physical_device = physical_device;
 +   device->vk.wait_deadline_mode = (enum vk_wait_deadline_mode)
 +      physical_device->instance->drirc.perf.wait_deadline;
     device->device_idx = device->physical_device->device_count++;
+    device->vm_bind_fence_fd = -1;
  
-    result = tu_drm_device_init(device);
 diff --git a/src/freedreno/vulkan/tu_drirc_gen.py b/src/freedreno/vulkan/tu_drirc_gen.py
 index 6436d50f8a2..78081b517ba 100644
 --- a/src/freedreno/vulkan/tu_drirc_gen.py

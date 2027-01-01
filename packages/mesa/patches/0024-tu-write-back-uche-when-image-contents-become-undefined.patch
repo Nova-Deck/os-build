@@ -1,0 +1,85 @@
+From 0ceadb9d50a6c01cc2fd8718144efe1c9eaa1e22 Mon Sep 17 00:00:00 2001
+From: sunshineinabox <aqemail@gmail.com>
+Date: Fri, 1 Jan 2027 12:44:26 -0800
+Subject: [PATCH 2/2] tu: Write back UCHE when image contents become undefined
+
+LRZ lives in the depth image's memory and is written through UCHE. When
+another image used the same memory afterwards, the old LRZ fast-clear
+data could still be written back on top of it, which left wrong pixels
+on A650. dEQP-VK multi_renderpass...d16_unorm.random_264 failed that way
+in sysmem mode when run after other tests.
+
+Write UCHE back for transitions from UNDEFINED, and before renderpasses
+with internal MSRTSS attachments, whose memory is reused without one.
+---
+ src/freedreno/vulkan/tu_cmd_buffer.cc | 29 +++++++++++++++++++++++++++
+ 1 file changed, 29 insertions(+)
+
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 93eba94393c..52b0ea5a49b 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -6792,6 +6792,9 @@ tu_subpass_barrier(struct tu_cmd_buffer *cmd_buffer,
+       src_flags |= TU_ACCESS_CCU_COLOR_INCOHERENT_WRITE;
+    if (barrier->incoherent_ccu_depth)
+       src_flags |= TU_ACCESS_CCU_DEPTH_INCOHERENT_WRITE;
++   /* Also write back LRZ, see tu_barrier(). */
++   if (barrier->incoherent_ccu_color || barrier->incoherent_ccu_depth)
++      src_flags |= TU_ACCESS_UCHE_INCOHERENT_WRITE;
+ 
+    /* If there may be accesses to input attachments not in GMEM, expand the
+     * invalidate to all of UCHE.
+@@ -7190,6 +7193,25 @@ tu_feedback_invalidate(struct tu_cmd_buffer *cmd)
+                             TU_STAGE_BR, TU_STAGE_BR, true);
+ }
+ 
++/* The memory of the internal MSRTSS attachments is reused by each renderpass
++ * without the app knowing, so do what tu_barrier() does for UNDEFINED.
++ */
++template <chip CHIP>
++static void
++tu_flush_msrtss_attachments(struct tu_cmd_buffer *cmd)
++{
++   if (cmd->state.pass->attachment_count == cmd->state.pass->user_attachment_count)
++      return;
++
++   tu_flush_for_access<CHIP>(&cmd->state.cache,
++      (enum tu_cmd_access_mask) (TU_ACCESS_CCU_COLOR_INCOHERENT_WRITE |
++                                 TU_ACCESS_CCU_DEPTH_INCOHERENT_WRITE |
++                                 TU_ACCESS_UCHE_INCOHERENT_WRITE),
++      (enum tu_cmd_access_mask) (TU_ACCESS_CCU_COLOR_INCOHERENT_WRITE |
++                                 TU_ACCESS_CCU_DEPTH_INCOHERENT_WRITE));
++   cmd->state.cache.flush_bits |= TU_CMD_FLAG_WAIT_FOR_IDLE;
++}
++
+ template <chip CHIP>
+ VKAPI_ATTR void VKAPI_CALL
+ tu_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
+@@ -7288,6 +7310,7 @@ tu_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
+     * of the subpass.
+     */
+    tu_subpass_barrier<CHIP>(cmd, &pass->subpasses[0].start_barrier, true);
++   tu_flush_msrtss_attachments<CHIP>(cmd);
+    cmd->state.renderpass_cache.pending_flush_bits =
+       cmd->state.cache.pending_flush_bits;
+    cmd->state.renderpass_cache.flush_bits = 0;
+@@ -7500,6 +7523,7 @@ tu_CmdBeginRendering(VkCommandBuffer commandBuffer,
+ 
+    tu_choose_gmem_layout(cmd);
+ 
++   tu_flush_msrtss_attachments<CHIP>(cmd);
+    cmd->state.renderpass_cache.pending_flush_bits =
+       cmd->state.cache.pending_flush_bits;
+    cmd->state.renderpass_cache.flush_bits = 0;
+@@ -10437,6 +10461,11 @@ tu_barrier(struct tu_cmd_buffer *cmd,
+             } else {
+                src_flags |= TU_ACCESS_CCU_COLOR_INCOHERENT_WRITE;
+             }
++
++            /* LRZ is part of the depth image's memory and is written through
++             * UCHE, which no barrier from the app accounts for.
++             */
++            src_flags |= TU_ACCESS_UCHE_INCOHERENT_WRITE;
+          }
+          VkPipelineStageFlags2 sanitized_src_stage =
+             sanitize_src_stage(barrier->srcStageMask);

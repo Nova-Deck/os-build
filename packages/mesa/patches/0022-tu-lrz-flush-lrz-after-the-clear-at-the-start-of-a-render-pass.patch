@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sunshineinabox <aqemail@gmail.com>
+Date: Fri, 1 Jan 2027 10:43:42 -0800
+Subject: [PATCH] tu/lrz: Flush LRZ after the clear at the start of a render
+ pass
+
+When a render pass clears a depth buffer that an earlier pass wrote, its
+draws could still be tested against the old LRZ values and be culled in
+8x8 blocks. Moving Out lost most of its dialogue box this way on A650.
+
+Emit an LRZ flush right after LRZ_CLEAR, as we already do for the other
+LRZ clears. The stock driver does the same on A650, A740, A750 and A830.
+---
+ src/freedreno/vulkan/tu_lrz.cc | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/src/freedreno/vulkan/tu_lrz.cc b/src/freedreno/vulkan/tu_lrz.cc
+index b0d58387dae..e916f1a044d 100644
+--- a/src/freedreno/vulkan/tu_lrz.cc
++++ b/src/freedreno/vulkan/tu_lrz.cc
+@@ -594,6 +594,8 @@ tu_lrz_clear(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
+       if (CHIP >= A7XX)
+          tu_cs_emit_regs(cs, GRAS_LRZ_DEPTH_CLEAR(CHIP, clear_value->depthStencil.depth));
+       tu_emit_event_write<CHIP>(cmd, cs, FD_LRZ_CLEAR);
++      /* Without the flush, draws can still be tested against the old LRZ. */
++      tu_emit_event_write<CHIP>(cmd, cs, FD_LRZ_FLUSH);
+ 
+       /* The flag RAM may not cover the whole LRZ image. FD_LRZ_CLEAR only
+        * clears the part it does cover, so clear the rest explicitly.

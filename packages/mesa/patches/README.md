@@ -325,6 +325,28 @@ in the PKGBUILD's `prepare()`.
 
   **HW check owed:** a game with FSR 4's int8 path on the A750 or A830, with and without it.
 
+- **0022-tu-lrz-flush-lrz-after-the-clear-at-the-start-of-a-render-pass.patch** — sunshineinabox
+  (2027-01-01), retroforge `a737b6b` (their `0059`), not posted upstream yet, body identical. At the
+  start of a pass that clears depth, `tu_lrz_clear()` sent `LRZ_CLEAR` with no LRZ flush behind it,
+  unlike Turnip's other LRZ clears. When an earlier pass had written the same depth buffer, draws
+  could still be tested against its old LRZ values and be culled in 8x8 blocks. Moving Out (D3D11,
+  DXVK) lost its dialogue box this way on the Retroid Pocket 5 and its HUD on the Pocket Max, both
+  A650 (issue #177; `TU_DEBUG=nolrzfc` avoids it). All GPUs: no chip check, one more event per
+  depth-clearing pass that uses LRZ fast clear or direction tracking.
+
+  The author's results, not repeated here: on a Retroid Pocket 5, switching the flush while the game
+  ran, the box was broken without it and complete with it in three rounds out of three. Their
+  two-pass test program was wrong in 10 of 10 runs before and 0 of 10 after (sysmem, GMEM, and GMEM
+  with binning forced). Qualcomm's driver flushes here on the A650, A740, A750 and A830. Cost: none
+  measured, except 4-9 us of a 455 us pass with binning forced, which may be noise. Other GPUs and
+  the CTS were not run.
+
+  Independent of `0017`, which resets `LRZ_CNTL` at the end of tiling; this runs at the start of the
+  pass, where `LRZ_CNTL` has just been written. Drop when Mesa flushes here.
+
+  **HW check owed:** Moving Out on the Pocket Max without `TU_DEBUG=nolrzfc`: the HUD and dialogue
+  box complete while the camera moves. One game each on an A7xx and the A830.
+
 ## Dropped
 
 - **0007-freedreno-a6xx-demote-ubwc-images-that-shaders-write.patch** — dropped 2026-12-05.

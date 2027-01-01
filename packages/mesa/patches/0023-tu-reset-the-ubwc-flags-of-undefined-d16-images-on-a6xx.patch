@@ -1,0 +1,235 @@
+From ef2c1450e87797824cd6b62d1c830341a172e430 Mon Sep 17 00:00:00 2001
+From: sunshineinabox <aqemail@gmail.com>
+Date: Fri, 1 Jan 2027 12:44:26 -0800
+Subject: [PATCH 1/2] tu: Reset the UBWC flags of undefined D16 images on a6xx
+
+When several D16 images share memory, the UBWC flags of a new image start
+out as whatever the previous one left there. In sysmem mode A650 hangs on
+them so badly that the whole device resets. D24 and D32 don't.
+
+Clear the flags when a D16 image is transitioned from UNDEFINED. The
+memory behind the internal MSRTSS attachments is reused without such a
+transition, but GMEM mode doesn't touch it, so just don't compress D16
+there.
+---
+ src/freedreno/vulkan/tu_clear_blit.cc | 74 +++++++++++++++++++++++++++
+ src/freedreno/vulkan/tu_clear_blit.h  | 10 ++++
+ src/freedreno/vulkan/tu_cmd_buffer.cc | 34 ++++++++++++
+ src/freedreno/vulkan/tu_device.cc     | 15 ++++++
+ src/freedreno/vulkan/tu_pass.cc       |  3 +-
+ src/freedreno/vulkan/tu_pass.h        |  2 +
+ 6 files changed, 137 insertions(+), 1 deletion(-)
+
+diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
+index 714b103b843..46afd1c8217 100644
+--- a/src/freedreno/vulkan/tu_clear_blit.cc
++++ b/src/freedreno/vulkan/tu_clear_blit.cc
+@@ -4008,6 +4008,80 @@ tu_cmd_fill_buffer(VkCommandBuffer commandBuffer,
+    trace_end_fill_buffer(&cmd->trace, &cmd->cs, fillSize, unaligned_store);
+ }
+ 
++/* Images that share memory are only valid one at a time, and the app says that
++ * it switches to another one with a transition from UNDEFINED. The UBWC flag
++ * buffer then holds whatever was there before. Most formats don't care, but
++ * A650 hangs, and the whole device resets, when it renders to D16 with such
++ * flags.
++ */
++bool
++tu_image_needs_ubwc_init(const struct tu_image *image, const struct fd_dev_info *info)
++{
++   return info->chip == 6 && image->vk.format == VK_FORMAT_D16_UNORM &&
++          image->layout[0].ubwc;
++}
++
++/* Reset the UBWC flags of an image whose contents are undefined. This must be
++ * called outside of a renderpass.
++ */
++template <chip CHIP>
++void
++tu_init_image_ubwc(struct tu_cmd_buffer *cmd,
++                   const struct tu_image *image,
++                   uint32_t base_level, uint32_t level_count,
++                   uint32_t base_layer, uint32_t layer_count)
++{
++   const struct blit_ops *ops = &r2d_ops<CHIP>;
++   const struct fdl_layout *layout = &image->layout[0];
++   struct tu_cache_state *cache = &cmd->state.cache;
++   struct tu_cs *cs = &cmd->cs;
++
++   assert(!cmd->state.pass);
++
++   /* Nothing of the previous image may be written back after this. */
++   tu_flush_for_access<CHIP>(cache,
++      (enum tu_cmd_access_mask) (TU_ACCESS_CCU_COLOR_INCOHERENT_WRITE |
++                                 TU_ACCESS_CCU_DEPTH_INCOHERENT_WRITE),
++      TU_ACCESS_CCU_COLOR_INCOHERENT_WRITE);
++   cache->flush_bits |= TU_CMD_FLAG_WAIT_FOR_IDLE;
++
++   ops->setup(cmd, cs, PIPE_FORMAT_R32_UINT, PIPE_FORMAT_R32_UINT,
++              VK_IMAGE_ASPECT_COLOR_BIT, 0, true, false,
++              VK_SAMPLE_COUNT_1_BIT, VK_SAMPLE_COUNT_1_BIT);
++
++   VkClearValue clear_val = {};
++   ops->clear_value(cmd, cs, PIPE_FORMAT_R32_UINT, &clear_val);
++
++   for (uint32_t level = base_level; level < base_level + level_count; level++) {
++      for (uint32_t layer = base_layer; layer < base_layer + layer_count; layer++) {
++         uint64_t va = image->iova + fdl_ubwc_offset(layout, level, layer);
++         uint32_t dwords = layout->ubwc_slices[level].size0 / 4;
++
++         while (dwords) {
++            uint32_t dst_x = (va & 63) / 4;
++            uint32_t width = MIN2(dwords, 0x4000 - dst_x);
++
++            ops->dst_buffer(cs, PIPE_FORMAT_R32_UINT, va & ~63, 0, PIPE_FORMAT_R32_UINT);
++            ops->coords(cmd, cs, (VkOffset2D) {(int32_t) dst_x}, blt_no_coord,
++                        (VkExtent2D) {width, 1});
++            ops->run(cmd, cs);
++
++            va += width * 4;
++            dwords -= width;
++         }
++      }
++   }
++
++   ops->teardown(cmd, cs);
++
++   /* The image can be rendered or copied to next. */
++   tu_flush_for_access<CHIP>(cache, TU_ACCESS_CCU_COLOR_INCOHERENT_WRITE,
++      (enum tu_cmd_access_mask) (TU_ACCESS_CCU_COLOR_INCOHERENT_WRITE |
++                                 TU_ACCESS_CCU_DEPTH_INCOHERENT_WRITE));
++   cache->flush_bits |= TU_CMD_FLAG_WAIT_FOR_IDLE;
++}
++TU_GENX(tu_init_image_ubwc);
++
+ void
+ tu_cmd_fill_buffer_addr(VkCommandBuffer commandBuffer,
+                         VkDeviceAddress dstAddr,
+diff --git a/src/freedreno/vulkan/tu_clear_blit.h b/src/freedreno/vulkan/tu_clear_blit.h
+index feffa5426e1..84441cf5425 100644
+--- a/src/freedreno/vulkan/tu_clear_blit.h
++++ b/src/freedreno/vulkan/tu_clear_blit.h
+@@ -105,6 +105,16 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
+ void
+ tu_choose_gmem_layout(struct tu_cmd_buffer *cmd);
+ 
++bool
++tu_image_needs_ubwc_init(const struct tu_image *image, const struct fd_dev_info *info);
++
++template <chip CHIP>
++void
++tu_init_image_ubwc(struct tu_cmd_buffer *cmd,
++                   const struct tu_image *image,
++                   uint32_t base_level, uint32_t level_count,
++                   uint32_t base_layer, uint32_t layer_count);
++
+ void
+ tu_cmd_fill_buffer_addr(VkCommandBuffer commandBuffer,
+                         VkDeviceAddress dstAddr,
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 84698c0331b..93eba94393c 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -7211,6 +7211,21 @@ tu_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
+       vk_find_struct_const(pRenderPassBegin->pNext,
+                            RENDER_PASS_ATTACHMENT_BEGIN_INFO);
+ 
++   for (unsigned i = 0; i < pass->user_attachment_count; i++) {
++      if (!pass->attachments[i].initially_undefined)
++         continue;
++
++      const struct tu_image_view *iview = pAttachmentInfo ?
++         tu_image_view_from_handle(pAttachmentInfo->pAttachments[i]) :
++         fb->attachments[i];
++      if (iview && tu_image_needs_ubwc_init(iview->image, cmd->device->physical_device->info)) {
++         tu_init_image_ubwc<CHIP>(cmd, iview->image, iview->vk.base_mip_level,
++                                  iview->vk.level_count,
++                                  iview->vk.base_array_layer,
++                                  iview->vk.layer_count);
++      }
++   }
++
+    cmd->state.pass = pass;
+    cmd->state.subpass = pass->subpasses;
+    cmd->state.framebuffer = fb;
+@@ -10532,6 +10547,25 @@ tu_barrier(struct tu_cmd_buffer *cmd,
+ 
+    TU_CALLX(cmd->device, tu_flush_for_access)(cache, src_flags, dst_flags);
+ 
++   for (uint32_t dep_idx = 0; !cmd->state.pass && dep_idx < dep_count; dep_idx++) {
++      for (uint32_t i = 0; i < dep_infos[dep_idx].imageMemoryBarrierCount; i++) {
++         const VkImageMemoryBarrier2 *barrier =
++            &dep_infos[dep_idx].pImageMemoryBarriers[i];
++         const VkImageSubresourceRange *range = &barrier->subresourceRange;
++         VK_FROM_HANDLE(tu_image, image, barrier->image);
++
++         if ((barrier->oldLayout == VK_IMAGE_LAYOUT_UNDEFINED ||
++              barrier->oldLayout == VK_IMAGE_LAYOUT_ZERO_INITIALIZED_EXT) &&
++             tu_image_needs_ubwc_init(image, cmd->device->physical_device->info)) {
++            TU_CALLX(cmd->device, tu_init_image_ubwc)(
++               cmd, image, range->baseMipLevel,
++               vk_image_subresource_level_count(&image->vk, range),
++               range->baseArrayLayer,
++               vk_image_subresource_layer_count(&image->vk, range));
++         }
++      }
++   }
++
+    if (!no_sync) {
+       enum tu_stage src_stage = vk2tu_src_stage(cmd->device, srcStage);
+       enum tu_stage dst_stage = vk2tu_dst_stage(cmd->device, dstStage);
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index f2b13f1b92c..0a3f967d376 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -4122,8 +4122,23 @@ tu_init_msrtss_attachments(struct tu_device *device,
+          attachments ? attachments[user_att_idx]->image->vk.create_flags :
+          attachment_info[user_att_idx].flags;
+       bool is_ds = vk_format_is_depth_or_stencil(att->format);
++
++      /* The memory below is reused for every MSRTSS attachment of the device,
++       * so in sysmem mode the UBWC flag buffer starts out with whatever the
++       * previous image left there. A650 hangs on D16 with such flags, see
++       * tu_image_needs_ubwc_init(). GMEM mode never accesses this memory, and
++       * MSRTSS is rarely rendered in sysmem, so just don't compress D16.
++       */
++      const VkImageCompressionControlEXT no_ubwc = {
++         .sType = VK_STRUCTURE_TYPE_IMAGE_COMPRESSION_CONTROL_EXT,
++         .flags = VK_IMAGE_COMPRESSION_DISABLED_EXT,
++      };
++      bool disable_ubwc = att->format == VK_FORMAT_D16_UNORM &&
++                          device->physical_device->info->chip == 6;
++
+       VkImageCreateInfo image_info = {
+          .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
++         .pNext = disable_ubwc ? &no_ubwc : NULL,
+          .flags = flags & VK_IMAGE_CREATE_FRAGMENT_DENSITY_MAP_OFFSET_BIT_EXT,
+          .imageType = VK_IMAGE_TYPE_2D,
+          .format = att->format,
+diff --git a/src/freedreno/vulkan/tu_pass.cc b/src/freedreno/vulkan/tu_pass.cc
+index c72ef115e82..f0f7fc3ccd4 100644
+--- a/src/freedreno/vulkan/tu_pass.cc
++++ b/src/freedreno/vulkan/tu_pass.cc
+@@ -414,7 +414,8 @@ tu_render_pass_add_implicit_deps(struct tu_render_pass *pass,
+     * transitioned eventually.
+     */
+    for (unsigned i = 0; i < info->attachmentCount; i++) {
+-      if (layout_undefined(att[i].initialLayout)) {
++      pass->attachments[i].initially_undefined = layout_undefined(att[i].initialLayout);
++      if (pass->attachments[i].initially_undefined) {
+          if (vk_format_is_depth_or_stencil(att[i].format)) {
+             pass->subpasses[0].start_barrier.incoherent_ccu_depth = true;
+          } else {
+diff --git a/src/freedreno/vulkan/tu_pass.h b/src/freedreno/vulkan/tu_pass.h
+index 5ed9d2a595e..f3a9a521b22 100644
+--- a/src/freedreno/vulkan/tu_pass.h
++++ b/src/freedreno/vulkan/tu_pass.h
+@@ -123,6 +123,8 @@ struct tu_render_pass_attachment
+    bool gmem;
+    int32_t gmem_offset[TU_GMEM_LAYOUT_COUNT];
+    bool will_be_resolved;
++   /* The contents are undefined at the start of the renderpass. */
++   bool initially_undefined;
+    /* for D32S8 separate stencil: */
+    bool load_stencil;
+    bool store_stencil;

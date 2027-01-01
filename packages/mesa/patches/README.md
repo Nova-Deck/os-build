@@ -338,14 +338,43 @@ in the PKGBUILD's `prepare()`.
   ran, the box was broken without it and complete with it in three rounds out of three. Their
   two-pass test program was wrong in 10 of 10 runs before and 0 of 10 after (sysmem, GMEM, and GMEM
   with binning forced). Qualcomm's driver flushes here on the A650, A740, A750 and A830. Cost: none
-  measured, except 4-9 us of a 455 us pass with binning forced, which may be noise. Other GPUs and
-  the CTS were not run.
+  measured, except 4-9 us of a 455 us pass with binning forced, which may be noise. CTS 1.4.6.2 on
+  the A650: no failures in 241,542 render-pass, depth and draw cases with binning forced, nor in every
+  40th case of the whole suite. Other GPUs were not run.
 
   Independent of `0017`, which resets `LRZ_CNTL` at the end of tiling; this runs at the start of the
   pass, where `LRZ_CNTL` has just been written. Drop when Mesa flushes here.
 
   **HW check owed:** Moving Out on the Pocket Max without `TU_DEBUG=nolrzfc`: the HUD and dialogue
   box complete while the camera moves. One game each on an A7xx and the A830.
+
+- **0023-tu-reset-the-ubwc-flags-of-undefined-d16-images-on-a6xx.patch** — sunshineinabox
+  (2027-01-01), retroforge `7e0a731` (their `0060`), not posted upstream yet, body identical. Vulkan
+  lets an app bind several images to one piece of memory and use them in turn, if it transitions each
+  from UNDEFINED. A D16 image used that way starts with the UBWC flags the previous image left, and
+  an A650 rendering to it in sysmem resets the whole device, with nothing in the kernel log (D24 and
+  D32 do not). This clears the flags on the transition, both in barriers and in a render pass whose
+  attachment starts UNDEFINED. Turnip's hidden MSRTSS images
+  (`VK_EXT_multisampled_render_to_single_sampled`) share memory with no transition to hook, so their
+  D16 ones are no longer compressed. A6xx only (`chip == 6`): of our GPUs, the A650.
+
+- **0024-tu-write-back-uche-when-image-contents-become-undefined.patch** — sunshineinabox
+  (2027-01-01), retroforge `7e0a731` (their `0061`), not posted upstream yet, body identical; goes on
+  top of `0023`. LRZ lives in the depth image's memory and is written through UCHE, which Turnip did
+  not write back when the memory went to another image, so the old image's LRZ fast-clear data could
+  land on top of the new one: wrong pixels. UCHE is now written back on every transition from
+  UNDEFINED, and before render passes with hidden MSRTSS images. All GPUs, all formats.
+
+  The author's results for both, A650 only, not repeated here: their aliasing test program is clean
+  in sysmem and default mode; CTS
+  `multi_renderpass.*_r32g32b32a32_uint_d16_unorm.random_264` and its dynamic-rendering twin, which
+  failed in sysmem after other tests, are fixed by `0024`. Cost in Moving Out, both patches switched
+  on and off while it ran: 18.93 ms of GPU time a frame without, 18.92 with, at 587 MHz; 16.51 and
+  16.51 at 800 MHz. Drop each when Mesa has it.
+
+  **HW check owed:** a few D3D11/D3D12 games on the Pocket Max (A650), for resets and GPU time. For
+  `0024`, which reaches every GPU, one game each on an A7xx and the A830 with the same GPU time as
+  before: DXVK and vkd3d transition from UNDEFINED often, and only the A650 was measured.
 
 ## Dropped
 

@@ -21,10 +21,18 @@
 #              a separate SD-card image. And home must stay LAST on disk: novadeck-grow-home
 #              expands it to fill the card on first boot, so nothing may follow it.
 #
-# efi-a/efi-b are typed 0700 (Microsoft basic data), NOT ef00 — exactly as SteamOS types
-# them. Only p1 is an EFI System partition, and keeping exactly one avoids handing a
-# firmware scan two candidates. The stage-2 grubaa64.efi is reached by steamcl, not by a
-# UEFI firmware scan, so it does not need ef00.
+# efi-a/efi-b are typed 8300 (Linux data), NOT ef00. Only p1 is an EFI System partition, and
+# keeping exactly one avoids handing a firmware scan two candidates. The stage-2 grubaa64.efi is
+# reached by steamcl, not by a UEFI firmware scan, and steamcl opens every FAT filesystem whatever
+# its type, so it does not need ef00.
+#
+# NO PARTITION HERE MAY BE 0700 (Microsoft basic data), which is what SteamOS types these two and
+# what we used until 2027-01-02. This table is also what the internal install appends to Android's
+# disk, and there 0700 can keep Android from booting. Measured by retroforge on an AYN Odin 3
+# (b715d1c, 2026-12-27): with their ESP and both boot partitions 0700 on sda, Android looped at the
+# AYN logo; retyping only those three to ef00/8300 fixed it. Why is not known, nor whether two are
+# enough to cause it. An install made before this keeps its 0700 pair: neither an update nor the
+# installer's reinstall writes the partition table.
 #
 # CORRECTION 2026-08-24: this block used to say "the ROCKNIX ABL finds the ESP by type GUID".
 # That is WRONG, and it is load-bearing enough to correct rather than leave — it is the only
@@ -117,8 +125,8 @@
 #
 # name      size  typecode  fs        label            attrs
 esp         256M  ef00      vfat      NOVADECK-ESP     63
-efi-a       128M  0700      vfat      novadeck-efi-A   -
-efi-b       128M  0700      vfat      novadeck-efi-B   -
+efi-a       128M  8300      vfat      novadeck-efi-A   -
+efi-b       128M  8300      vfat      novadeck-efi-B   -
 rootfs-a    7G    8300      btrfs     novadeck-root-A  -
 rootfs-b    7G    8300      btrfs     novadeck-root-B  -
 var-a       256M  8300      ext4      novadeck-var-A   -

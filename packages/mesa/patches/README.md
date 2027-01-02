@@ -376,6 +376,29 @@ in the PKGBUILD's `prepare()`.
   `0024`, which reaches every GPU, one game each on an A7xx and the A830 with the same GPU time as
   before: DXVK and vkd3d transition from UNDEFINED often, and only the A650 was measured.
 
+- **0025-tu-emit-events-after-long-fragment-shaders-on-a650.patch** — sunshineinabox (2026-12-19),
+  retroforge `e398175` (their `0055`), posted as Mesa MR 47656 (open, head `4c0944c9`; same code). Body
+  identical; the second `tu_cmd_buffer.cc` hunk takes the MR's context, since retroforge's sits on an
+  autotune probe we do not carry. After a fragment shader of 42 or more instrlen units, one of the
+  A650's three shader processors can keep an earlier fragment shader's instruction cache layout and
+  constants at a later program switch: SMMU faults, or a hang. Qualcomm's driver emits two
+  `DEBUG_LABEL` events before every new program once such a shader has been used, until the device is
+  destroyed; Turnip now does the same. A650 only;
+  `FD_DEV_FEATURES=fs_switch_label_instrlen=0` turns it off.
+
+  The author's results, Pocket Max, not repeated here: the Belmont's Curse demo (Steam) faulted or hung
+  at random soon after its intro. gfxreconstruct replays of it completed 7 of 7 with the events and no
+  fault; without them 6 of 6, one with a shader processor fault. That is a weak A/B on its own. Their
+  earlier version (one event, when two shaders in a row added up to more than 64 units) completed 19 of
+  19 replays against 14 of 20 without. Same fps. The rule itself, 42 units and for the rest of the
+  device's life, is from captures of Qualcomm's Android driver, which also applies it to the A620,
+  A621, A622 and A660.
+
+  Not covered: GL, Turnip's own clear and blit draws. Drop when the MR is in the Mesa we ship.
+
+  **HW check owed:** on the Pocket Max, a game that hung or logged SMMU faults (the Belmont's Curse demo
+  if at hand) for half an hour with none in `journalctl -k`, and unchanged GPU time in another.
+
 ## Dropped
 
 - **0007-freedreno-a6xx-demote-ubwc-images-that-shaders-write.patch** — dropped 2026-12-05.

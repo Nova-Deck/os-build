@@ -507,6 +507,7 @@ class NovadeckPower:
         self.profile = ""
         self.gpu_level = "auto"
         self.manual_gpu_clock = 0
+        self.gpu_write_held = False  # see hold_gpu_writes()
         # cpu_scheduler is the PERSISTED CHOICE and the system-wide setting — there is no
         # `global.scheduler` in game-tweaks.json, precisely so this stays the only place the
         # system-wide value lives. scheduler_live is what is actually loaded right now; the two
@@ -1143,6 +1144,48 @@ class NovadeckPower:
             return (0, 0)
         return self.gpu_auto_targets(freqs, self.profile_settings())
 
+    def gpu_has_run(self):
+        """Whether the GPU has been powered on since boot, from its runtime PM accounting.
+
+        msm turns runtime PM on only when it first loads the GPU, so "unsupported" with no active
+        time means "not yet". A node with no accounting to read never holds a write back.
+        """
+        power = self.gpu / "device/power"
+        active_ms = read_text(power / "runtime_active_time")
+        if not active_ms.isdigit() or int(active_ms) > 0:
+            return True
+        return read_text(power / "runtime_status") in ("active", "")
+
+    def hold_gpu_writes(self):
+        """True while the GPU has not been on yet; the clocks are then written by gpu_first_run_tick.
+
+        msm keeps the level a devfreq write leaves while the GPU is off and makes it the first vote
+        when the GMU starts. We start before the compositor first uses the GPU, so that vote went to
+        the lowest step, and on the A650 with ACD (kernel 1124) a first vote at or below 490 MHz can
+        hang the GMU: retroforge measured 13 of 26 Pocket Max boots stalled, with the UI up after
+        38-146 s. Untouched, the first vote is the kernel's default, the top step.
+        """
+        if self.gpu_has_run():
+            return False
+        if not self.gpu_write_held:
+            self.gpu_write_held = True
+            print("novadeck-powerd: GPU clocks wait for the GPU's first power-on", file=sys.stderr)
+            GLib.timeout_add_seconds(1, self.gpu_first_run_tick)
+        return True
+
+    def gpu_first_run_tick(self):
+        # Applies what is selected NOW, so a profile or manual clock picked meanwhile wins. During
+        # a suspend the clamp owns the clocks: wait, and resume() writes them if the GPU has run.
+        if self.gpu and (self.suspended or not self.gpu_has_run()):
+            return True
+        self.gpu_write_held = False
+        if self.gpu:
+            if self.gpu_level == "manual" and self.manual_gpu_clock:
+                self.set_gpu_manual_clock(self.manual_gpu_clock)
+            else:
+                self.apply_gpu_auto()
+        return False
+
     def suspend(self):
         if self.suspend_save:
             return
@@ -1162,7 +1205,7 @@ class NovadeckPower:
                 write_text(policy / "scaling_min_freq", freqs[0])
                 write_text(policy / "scaling_max_freq", freqs[0])
         freqs = self.gpu_freqs()
-        if self.gpu and freqs:
+        if self.gpu and freqs and self.gpu_has_run():
             self.suspend_save["gpu"] = {
                 "governor": read_text(self.gpu / "governor"),
                 "min": read_text(self.gpu / "min_freq"),
@@ -1209,7 +1252,7 @@ class NovadeckPower:
 
     def apply_gpu_auto(self, settings=None):
         freqs = self.gpu_freqs()
-        if not freqs:
+        if not freqs or self.hold_gpu_writes():
             return
         settings = settings or self.profile_settings()
         min_freq, max_freq = self.gpu_auto_targets(freqs, settings)
@@ -1223,11 +1266,13 @@ class NovadeckPower:
         if not freqs:
             return 0
         hz = self.closest(freqs, mhz * 1000000)
+        self.manual_gpu_clock = hz // 1000000
+        if self.hold_gpu_writes():
+            return self.manual_gpu_clock
         write_text(self.gpu / "min_freq", freqs[0])
         write_text(self.gpu / "governor", "userspace")
         write_text(self.gpu / "max_freq", hz)
         write_text(self.gpu / "min_freq", hz)
-        self.manual_gpu_clock = hz // 1000000
         return self.manual_gpu_clock
 
     def read_temps(self):

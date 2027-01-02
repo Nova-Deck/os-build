@@ -13,6 +13,10 @@
 # Steam's manual GPU clock keeps the whole ladder: overclock is a manual choice. This drives the
 # real parse and limit maths against the SHIPPED factory config and the real OPP ladders.
 #
+# It also checks WHEN powerd writes: nothing may reach devfreq before the GPU has been powered on
+# once. msm turns a level written before that into the GPU's first vote, and a low first vote can
+# hang the A650's GMU at boot.
+#
 # NOT covered: the devfreq writes on a device and the D-Bus surface (needs gi and a bus).
 #
 # Runs on the host with no root and no device.
@@ -136,6 +140,103 @@ check("an operator drop-in can move the anchor", power.gpu_stock_config, {"SM825
 (dropin / "90-operator.conf").write_text("[gpu.SM8250]\nstock_max_mhz=junk\n")
 power.load_config()
 check("a junk anchor is dropped, not fatal", power.gpu_stock_config, {})
+
+# ------------------------------------------------------------------ nothing before first power-on ---
+class FakeGLib:
+    """Holds the timers powerd asks for, so the test decides when a second passes."""
+    def __init__(self):
+        self.timers = []
+    def timeout_add_seconds(self, _seconds, fn, *args):
+        self.timers.append((fn, args))
+    def tick(self):
+        self.timers = [(fn, args) for fn, args in self.timers if fn(*args)]
+
+CLOCKS = ("governor", "min_freq", "max_freq")
+def set_power(gpu, status, active_ms):
+    (gpu / "device/power").mkdir(parents=True, exist_ok=True)
+    (gpu / "device/power/runtime_status").write_text(f"{status}\n")
+    (gpu / "device/power/runtime_active_time").write_text(f"{active_ms}\n")
+
+def clocks(obj):
+    return tuple(pd.read_text(obj.gpu / name) for name in CLOCKS)
+
+# The kernel's own state at boot: whole ladder, governor already simple_ondemand.
+KERNEL = ("simple_ondemand", str(305 * MHZ), str(750 * MHZ))
+BALANCED = ("simple_ondemand", str(305 * MHZ), str(587 * MHZ))
+def booting(status="unsupported", active_ms=0):
+    (dropin / "90-operator.conf").unlink(missing_ok=True)
+    pd.GLib = FakeGLib()
+    obj = fresh("SM8250", SM8250)
+    del obj.apply_profile  # the real one; there are no CPU policies here
+    obj.cpu_policies = []
+    obj.profile = "balanced"
+    obj.gpu_write_held = obj.suspended = False
+    obj.suspend_save = {}
+    obj.fan_tick = lambda: None
+    for name, value in zip(CLOCKS, KERNEL):
+        pd.write_text(obj.gpu / name, value)
+    if status:
+        set_power(obj.gpu, status, active_ms)
+    return obj
+
+# msm reports "unsupported" until it first loads the GPU, then "suspended"/"resuming" until it is up.
+for status in ("unsupported", "suspended", "resuming"):
+    power = booting(status)
+    power.apply_profile()
+    pd.GLib.tick()
+    check(f"GPU never on ({status}): the startup profile writes nothing", clocks(power), KERNEL)
+set_power(power.gpu, "active", 0)
+pd.GLib.tick()
+check("the profile is written once the GPU is on", clocks(power), BALANCED)
+check("and the wait ends there", pd.GLib.timers, [])
+
+power = booting()
+power.apply_profile()
+set_power(power.gpu, "suspended", 40)
+pd.GLib.tick()
+check("a GPU that was on and is off again counts as having run", clocks(power), BALANCED)
+
+power = booting("active", 5000)
+power.apply_profile()
+check("powerd restarted under a running session writes at once", clocks(power), BALANCED)
+check("without a timer", pd.GLib.timers, [])
+
+power = booting(status=None)
+power.apply_profile()
+check("no runtime PM accounting: written at once", clocks(power), BALANCED)
+
+# The saved manual clock, and choices made while waiting.
+power = booting()
+power.gpu_level = "manual"
+check("a held manual clock still snaps and reports its step", power.set_gpu_manual_clock(660), 650)
+check("a held manual clock writes nothing", clocks(power), KERNEL)
+set_power(power.gpu, "active", 10)
+pd.GLib.tick()
+check("the manual clock is written once the GPU is on", clocks(power),
+      ("userspace", str(650 * MHZ), str(650 * MHZ)))
+
+power = booting()
+power.apply_profile()
+power.profile = "performance"
+power.apply_profile()
+check("a second write while waiting adds no second timer", len(pd.GLib.timers), 1)
+set_power(power.gpu, "active", 10)
+pd.GLib.tick()
+check("the profile picked while waiting is the one written", clocks(power),
+      ("simple_ondemand", str(587 * MHZ), str(587 * MHZ)))
+
+# Suspend clamps the GPU to its lowest step, which is the same low first vote if it never ran.
+power = booting()
+power.apply_profile()
+power.suspend()
+check("suspend before the first power-on leaves the GPU alone", clocks(power), KERNEL)
+set_power(power.gpu, "active", 10)
+pd.GLib.tick()
+check("nothing is written during a suspend", clocks(power), KERNEL)
+power.resume()
+check("resume writes the profile", clocks(power), BALANCED)
+pd.GLib.tick()
+check("and the wait ends after it", pd.GLib.timers, [])
 
 for status, name in results:
     print(f"{status} {name}")

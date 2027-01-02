@@ -97,7 +97,7 @@ fi
 #         (below); gpt-auto is switched off for it by GPT bit 63 in partition-table.txt, because
 #         gpt-auto would otherwise mount it at /efi — which is the name the initramfs reserves for
 #         the slot's efi partition. The root is read-only, so the mountpoint must pre-exist.
-#   /efi  the booted slot's efi-a/b partition (p2/p3, typed 0700 so gpt-auto ignores them). The
+#   /efi  the booted slot's efi-a/b partition (p2/p3, typed 8300 so gpt-auto ignores them). The
 #         initramfs mounts THIS partition here, from steamos.efi=PARTUUID= on the cmdline; the
 #         mount persists across switch_root (it lives in the btrfs root). /boot/efi -> /efi is the
 #         SteamOS convention for bootloader tooling that looks there.

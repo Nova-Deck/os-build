@@ -88,6 +88,21 @@ for board in "${BOARDS[@]}"; do
   [ "$(udfield "$img" 'First sector')" = "$ud_start_before" ] \
     && ok "$board: userdata still starts where it did" \
     || bad "$board: userdata moved to $(udfield "$img" 'First sector'), was $ud_start_before"
+  # No basic data partition on Android's disk: on the Odin 3 they kept Android from booting
+  # (partition-table.txt). The ESP is ef00 with no-auto, the efi pair plain Linux data.
+  types="$(for n in NOVADECK-ESP novadeck-efi-A novadeck-efi-B; do
+             i="$(rows "$img" | awk -v n="$n" '$4==n {print $1}')"
+             sgdisk -i "$i" "$img" 2>/dev/null | sed -n 's/^Partition GUID code: \([0-9A-Fa-f-]*\).*/\1/p'
+           done | tr 'a-f' 'A-F' | tr '\n' ' ')"
+  [ "$types" = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B 0FC63DAF-8483-4772-8E79-3D69D8477DE4 0FC63DAF-8483-4772-8E79-3D69D8477DE4 " ] \
+    && ok "$board: the ESP is ef00 and the efi pair 8300, never basic data" \
+    || bad "$board: ESP/efi-A/efi-B came back typed: $types"
+  esp_idx="$(rows "$img" | awk '$4=="NOVADECK-ESP" {print $1}')"
+  esp_info="$(sgdisk -i "$esp_idx" "$img" 2>/dev/null)"
+  case "$esp_info" in
+    *"Attribute flags: 8000000000000000"*) ok "$board: the ESP carries no-auto, so gpt-auto leaves it to /etc/fstab" ;;
+    *) bad "$board: the ESP is missing attribute bit 63" ;;
+  esac
   # The map is the output contract: eight name=index lines the spine turns into parts.env.
   [ "$(printf '%s\n' "$out" | grep -cE '^(NOVADECK-ESP|novadeck-[a-z]+-?[AB]?)=[0-9]+$')" = 8 ] \
     && ok "$board: emitted eight name=index lines" \

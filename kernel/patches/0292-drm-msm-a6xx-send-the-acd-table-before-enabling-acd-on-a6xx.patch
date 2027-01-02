@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sunshineinabox <aqemail@gmail.com>
+Date: Tue, 15 Dec 2026 11:29:26 -0800
+Subject: [PATCH] drm/msm/a6xx: send the ACD table before enabling ACD on A6xx
+
+A6xx GMU firmware expects the ACD table before the feature enable:
+every A6xx kgsl sends them in that order (msm-4.19 kona hfi_start,
+qualcomm-linux-kgsl adreno_a6xx_hfi.c). Gen7 and later kgsl, and
+mainline for every GMU, send the enable first. Keep mainline's order
+on A7xx and A8xx and use kgsl's on A6xx, where ACD is now set up
+on the A650 (SM8250).
+---
+ drivers/gpu/drm/msm/adreno/a6xx_hfi.c | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/adreno/a6xx_hfi.c b/drivers/gpu/drm/msm/adreno/a6xx_hfi.c
+index 19db2d385..80434b5d3 100644
+--- a/drivers/gpu/drm/msm/adreno/a6xx_hfi.c
++++ b/drivers/gpu/drm/msm/adreno/a6xx_hfi.c
+@@ -869,12 +869,28 @@ static int a6xx_hfi_enable_ifpc(struct a6xx_gmu *gmu)
+ 
+ static int a6xx_hfi_enable_acd(struct a6xx_gmu *gmu)
+ {
++	struct a6xx_gpu *a6xx_gpu = container_of(gmu, struct a6xx_gpu, gmu);
+ 	struct a6xx_hfi_acd_table *acd_table = &gmu->acd_table;
+ 	int ret;
+ 
+ 	if (!acd_table->enable_by_level)
+ 		return 0;
+ 
++	/* A6xx GMU firmware takes the table first, then the feature, as kgsl does */
++	if (adreno_is_a6xx(&a6xx_gpu->base)) {
++		ret = a6xx_hfi_send_msg(gmu, HFI_H2F_MSG_ACD, acd_table, sizeof(*acd_table), NULL, 0);
++		if (ret) {
++			DRM_DEV_ERROR(gmu->dev, "Unable to ACD table (%d)\n", ret);
++			return ret;
++		}
++
++		ret = a6xx_hfi_feature_ctrl_msg(gmu, HFI_FEATURE_ACD, 1, 0);
++		if (ret)
++			DRM_DEV_ERROR(gmu->dev, "Unable to enable ACD (%d)\n", ret);
++
++		return ret;
++	}
++
+ 	/* Enable ACD feature at GMU */
+ 	ret = a6xx_hfi_feature_ctrl_msg(gmu, HFI_FEATURE_ACD, 1, 0);
+ 	if (ret) {
+-- 
+2.56.1
+

@@ -1,0 +1,111 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sunshineinabox <aqemail@gmail.com>
+Date: Sat, 19 Dec 2026 16:25:14 -0800
+Subject: [PATCH] tu: emit events after long fragment shaders on A650
+
+Once a fragment shader of 42 or more instrlen units has been used, one
+of the A650's shader processors can keep an earlier fragment shader's
+instruction cache and constants at a later program switch. That ends
+in SMMU faults or a hang.
+
+The stock driver does this: once such a shader has been bound, every
+new program gets two DEBUG_LABEL events, for the rest of the device's
+life. Do the same. Only A650 was checked.
+---
+ src/freedreno/common/freedreno_dev_info.h |  6 ++++++
+ src/freedreno/common/freedreno_devices.py |  3 ++-
+ src/freedreno/vulkan/tu_cmd_buffer.cc     | 24 +++++++++++++++++++++++
+ src/freedreno/vulkan/tu_device.h          |  5 +++++
+ 4 files changed, 37 insertions(+), 1 deletion(-)
+
+diff --git a/src/freedreno/common/freedreno_dev_info.h b/src/freedreno/common/freedreno_dev_info.h
+index 612f72c23ce..6b3d9c60723 100644
+--- a/src/freedreno/common/freedreno_dev_info.h
++++ b/src/freedreno/common/freedreno_dev_info.h
+@@ -98,6 +98,12 @@ struct fd_dev_info {
+        */
+       uint32_t instr_cache_size;
+ 
++      /* Once a fragment shader of this many instrlen units or more has been
++       * used, every new fragment program needs two events before it, see
++       * tu6_draw_common(). Zero if not needed.
++       */
++      uint32_t fs_switch_label_instrlen;
++
+       bool has_hw_multiview;
+ 
+       bool has_fs_tex_prefetch;
+diff --git a/src/freedreno/common/freedreno_devices.py b/src/freedreno/common/freedreno_devices.py
+index 2d74630e53d..3cb330e3edd 100644
+--- a/src/freedreno/common/freedreno_devices.py
++++ b/src/freedreno/common/freedreno_devices.py
+@@ -675,7 +675,8 @@ add_gpus([
+         GPUId(650),
+     ], A6xxGPUInfo(
+         CHIP.A6XX,
+-        [a6xx_base, a6xx_gen3],
++        # As the stock driver: 42 or more turns the events on, 41 does not.
++        [a6xx_base, a6xx_gen3, GPUProps(fs_switch_label_instrlen = 42)],
+         num_ccu = 3,
+         tile_align_w = 96,
+         tile_align_h = 16,
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 9a5ce50d9487..34036fe5e11d 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -8929,6 +8929,25 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+       tu_set_render_mode<CHIP>(cs, { .shader_uses_rt = true });
+    }
+ 
++   /* After a long fragment shader, one shader processor can keep the
++    * previous shader's instruction cache and constants at a later switch
++    * (SMMU faults, hangs). As the stock driver does, once the device has
++    * used a fragment shader of fs_switch_label_instrlen units or more,
++    * every new program gets two events before it.
++    */
++   bool fs_switch_events = false;
++   const uint32_t fs_label_instrlen =
++      cmd->device->physical_device->info->props.fs_switch_label_instrlen;
++   if (fs_label_instrlen &&
++       (cmd->state.dirty & (TU_CMD_DIRTY_PROGRAM | TU_CMD_DIRTY_DRAW_STATE))) {
++      const struct tu_shader *fs = cmd->state.shaders[MESA_SHADER_FRAGMENT];
++
++      if (!p_atomic_read(&cmd->device->long_fs_used) && fs && fs->variant &&
++          fs->variant->instrlen >= fs_label_instrlen)
++         p_atomic_set(&cmd->device->long_fs_used, true);
++      fs_switch_events = p_atomic_read(&cmd->device->long_fs_used);
++   }
++
+    /* Early exit if there is nothing to emit, saves CPU cycles */
+    uint32_t dirty = cmd->state.dirty;
+    if (!dynamic_draw_state_dirty && !(dirty & ~TU_CMD_DIRTY_COMPUTE_DESC_SETS))
+@@ -9128,6 +9147,11 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+       }
+    }
+ 
++   if (fs_switch_events) {
++      tu_emit_event_write<CHIP>(cmd, cs, FD_LABEL);
++      tu_emit_event_write<CHIP>(cmd, cs, FD_LABEL);
++   }
++
+    tu_cs_sanity_check(cs);
+ 
+    /* There are too many graphics dirty bits to list here, so just list the
+diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
+index 1af96cd186f..5b63578a895 100644
+--- a/src/freedreno/vulkan/tu_device.h
++++ b/src/freedreno/vulkan/tu_device.h
+@@ -493,6 +493,11 @@ struct tu_device
+    bool use_z24uint_s8uint;
+    bool use_lrz;
+ 
++   /* A fragment shader of fs_switch_label_instrlen units or more has been
++    * used, see tu6_draw_common().
++    */
++   bool long_fs_used;
++
+    struct fd_rd_output rd_output;
+ 
+    /* This is an internal queue for mapping/unmapping non-sparse BOs */
+-- 
+2.56.1
